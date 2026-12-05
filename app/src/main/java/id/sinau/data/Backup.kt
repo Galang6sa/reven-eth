@@ -127,3 +127,24 @@ object Backup {
     private fun JsonObject.int(k: String) = (this[k] as? JsonPrimitive)?.intOrNull
     private fun JsonObject.long(k: String) = (this[k] as? JsonPrimitive)?.longOrNull
 }
+
+/** Data di luar database yang ikut dicadangkan (JSON mentah per kunci), dipakai cadangan manual & mingguan. */
+object BackupExtras {
+    fun collect(ctx: android.content.Context): Map<String, String> = mapOf(
+        "planner" to Planner.exportJson(),
+        "study" to Study.exportJson(),
+        "infoDosen" to CourseInfo.exportJson(ctx),
+        "anotasi" to Annots.exportJson(ctx),
+        "belajar" to Learn.exportJson(),
+        "rekaman" to Recordings.exportJson(),
+    )
+
+    fun restore(ctx: android.content.Context, x: Map<String, String>) {
+        x["planner"]?.let { runCatching { Planner.importJson(it) } }
+        x["study"]?.let { runCatching { Study.importJson(it) } }
+        x["infoDosen"]?.let { runCatching { CourseInfo.importJson(ctx, it) } }
+        x["anotasi"]?.let { runCatching { Annots.importJson(ctx, it) } }
+        x["belajar"]?.let { runCatching { Learn.importJson(it) } }
+        x["rekaman"]?.let { runCatching { Recordings.importJson(it) } }
+    }
+}

@@ -126,6 +126,7 @@ fun AiScreen(vm: AppViewModel, nav: Nav, initialPrompt: String?) {
                         onApproveAll = { vm.approveAll(i) },
                         onSource = { r -> openSource(ctx, vm, nav, r) },
                         onSuggest = { s -> vm.sendAi(s) },
+                        onDoc = { d -> openChatDoc(ctx, nav, d) },
                     )
                 }
                 status?.let { s -> item { Thinking(s) } }
@@ -207,6 +208,7 @@ private fun Bubble(
     onApproveAll: () -> Unit,
     onSource: (SourceRef) -> Unit,
     onSuggest: (String) -> Unit,
+    onDoc: (id.sinau.ai.DocRef) -> Unit = {},
 ) {
     val mine = m.role == "user"
     val ex = m.extras
@@ -218,6 +220,7 @@ private fun Bubble(
         if (ex.images.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { ex.images.forEach { p -> Thumb(p, 96) } }
         }
+        ex.docs.forEach { d -> DocChip(d.name, onClick = { onDoc(d) }) }
         val shape = if (mine) RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp) else RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp)
         SelectionContainer {
             Text(

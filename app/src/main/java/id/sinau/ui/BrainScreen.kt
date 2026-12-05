@@ -1,6 +1,22 @@
 package id.sinau.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import id.sinau.ai.ImageAttach
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -75,10 +91,11 @@ fun NoteCard(n: Note, d: AppData, now: ZonedDateTime, onClick: () -> Unit) {
             Text(agoText(n.updatedAt, now), style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
         }
         Spacer(Modifier.height(8.dp))
-        val firstLine = n.body.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        val plain = remember(n.body) { mdPlain(n.body) }
+        val firstLine = plain.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
         val title = n.title.ifBlank { firstLine }.ifBlank { "Tanpa judul" }
         Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val snippet = if (n.title.isBlank()) n.body.substringAfter(firstLine).trim() else n.body.trim()
+        val snippet = if (n.title.isBlank()) plain.substringAfter(firstLine).trim() else plain
         if (snippet.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(snippet, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -88,14 +105,30 @@ fun NoteCard(n: Note, d: AppData, now: ZonedDateTime, onClick: () -> Unit) {
 
 @Composable
 fun NoteEditorScreen(vm: AppViewModel, noteId: Long?, initialCourse: Int?, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val d by vm.data.collectAsStateWithLifecycle()
     val existing = remember(noteId) { noteId?.let { id -> vm.notes.value.firstOrNull { it.id == id } } }
     var title by rememberSaveable { mutableStateOf(existing?.title.orEmpty()) }
-    var body by rememberSaveable { mutableStateOf(existing?.body.orEmpty()) }
+    var bodyV by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(existing?.body.orEmpty())) }
+    val body = bodyV.text
     var courseId by rememberSaveable { mutableStateOf(existing?.courseId ?: initialCourse) }
+    // Catatan lama dibuka dalam mode baca (format rapi, checklist bisa dicentang); catatan baru langsung ditulis.
+    var editing by rememberSaveable { mutableStateOf(existing == null) }
     val createdAt = remember { existing?.createdAt ?: System.currentTimeMillis() }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (existing == null) focus.requestFocus() }
+    LaunchedEffect(editing) { if (editing && existing == null) runCatching { focus.requestFocus() } }
+    val pickImg = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch {
+            val path = withContext(Dispatchers.IO) { runCatching { ImageAttach.save(ctx, uri, "catatan_img") }.getOrNull() }
+            if (path != null) bodyV = mdBlock(bodyV, "![]($path)")
+        }
+    }
+
+    fun persist(newBody: String) {
+        if (existing == null) return
+        vm.saveNote(existing.copy(title = title.trim(), body = newBody.trimEnd(), courseId = courseId, updatedAt = System.currentTimeMillis()))
+    }
 
     val saveAndClose: () -> Unit = {
         val empty = title.isBlank() && body.isBlank()
@@ -121,6 +154,12 @@ fun NoteEditorScreen(vm: AppViewModel, noteId: Long?, initialCourse: Int?, onClo
             if (existing != null) {
                 CircleIconButton(Icons.Rounded.Delete, "Hapus catatan", { vm.deleteNote(existing.id); onClose() }, tint = Tok.Pink)
                 Spacer(Modifier.width(8.dp))
+                PillButton(
+                    if (editing) "Baca" else "Ubah", onClick = { editing = !editing },
+                    icon = if (editing) Icons.Rounded.Visibility else Icons.Rounded.Edit,
+                    container = Tok.Surface, content = Tok.Ink,
+                )
+                Spacer(Modifier.width(8.dp))
             }
             PillButton("Simpan", onClick = saveAndClose, icon = Icons.Rounded.Check)
         }
@@ -139,14 +178,78 @@ fun NoteEditorScreen(vm: AppViewModel, noteId: Long?, initialCourse: Int?, onClo
             )
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
-            PlainField(title, { title = it }, "Judul", MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(12.dp))
-            PlainField(
-                body, { body = it }, "Tulis apa saja: poin dosen, ide, pertanyaan…",
-                MaterialTheme.typography.bodyLarge, Modifier.fillMaxWidth().focusRequester(focus),
-            )
+            if (editing) {
+                PlainField(title, { title = it }, "Judul", MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(12.dp))
+                BasicTextField(
+                    value = bodyV, onValueChange = { nv -> bodyV = mdContinueList(bodyV, nv) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Tok.Ink), cursorBrush = SolidColor(Tok.Blue),
+                    decorationBox = { inner ->
+                        Box {
+                            if (bodyV.text.isEmpty()) {
+                                Text(
+                                    "Tulis apa saja: poin dosen, ide, pertanyaan…\nPakai tombol di bawah untuk judul, tebal, checklist, atau gambar.",
+                                    style = MaterialTheme.typography.bodyLarge, color = Tok.Ink3,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            } else {
+                if (title.isNotBlank()) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (body.isBlank()) {
+                    Text("Catatan kosong. Ketuk Ubah untuk menulis.", style = MaterialTheme.typography.bodyLarge, color = Tok.Ink3)
+                } else {
+                    MdView(
+                        body,
+                        onToggle = { line ->
+                            val nb = toggleCheck(body, line)
+                            bodyV = TextFieldValue(nb)
+                            persist(nb)
+                        },
+                        onImage = { f -> runCatching { openLocalFile(ctx, f) } },
+                    )
+                }
+            }
+        }
+        if (editing) {
+            Row(
+                Modifier.fillMaxWidth().background(Tok.Surface).horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FormatKey("Judul") { bodyV = mdLine(bodyV, "## ") }
+                FormatKey("B", bold = true) { bodyV = mdWrap(bodyV, "**") }
+                FormatKey("I", italic = true) { bodyV = mdWrap(bodyV, "_") }
+                FormatKey("• Poin") { bodyV = mdLine(bodyV, "- ") }
+                FormatKey("☐ Ceklis") { bodyV = mdLine(bodyV, "- [ ] ") }
+                FormatKey("1. Nomor") { bodyV = mdLine(bodyV, "1. ") }
+                FormatKey("Kode") { bodyV = mdWrap(bodyV, "`") }
+                FormatKey("Kutip") { bodyV = mdLine(bodyV, "> ") }
+                FormatKey("Gambar") { pickImg.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                FormatKey("Garis") { bodyV = mdBlock(bodyV, "---") }
+            }
         }
     }
+}
+
+@Composable
+private fun FormatKey(label: String, bold: Boolean = false, italic: Boolean = false, onClick: () -> Unit) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelLarge.copy(
+            fontWeight = if (bold) FontWeight.Bold else null,
+            fontStyle = if (italic) FontStyle.Italic else null,
+        ),
+        modifier = Modifier.clip(CircleShape).background(Tok.Card).clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+    )
 }
 
 @Composable

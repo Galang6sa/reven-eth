@@ -363,7 +363,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
         }
         item {
             Text(
-                "Sinau v1.1 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
+                "Sinau v1.2 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
                 color = Tok.Ink3, modifier = Modifier.padding(start = 4.dp),
             )
         }

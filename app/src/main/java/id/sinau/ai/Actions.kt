@@ -28,6 +28,9 @@ data class PendingAction(
  */
 data class SourceRef(val kind: String, val ref: String?, val label: String)
 
+/** Dokumen yang dilampirkan ke chat (salinan di memori app). [parts] = jumlah bagian teks @12.000 karakter. */
+data class DocRef(val name: String, val path: String, val parts: Int)
+
 /** Data tambahan satu pesan chat. Disimpan sebagai JSON di kolom `proposal` (kolom lama, tanpa migrasi database). */
 data class ChatExtras(
     val blocks: List<StudyBlock>? = null,
@@ -35,9 +38,10 @@ data class ChatExtras(
     val sources: List<SourceRef> = emptyList(),
     val suggestions: List<String> = emptyList(),
     val images: List<String> = emptyList(),
+    val docs: List<DocRef> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = blocks == null && actions.isEmpty() && sources.isEmpty() && suggestions.isEmpty() && images.isEmpty()
+        get() = blocks == null && actions.isEmpty() && sources.isEmpty() && suggestions.isEmpty() && images.isEmpty() && docs.isEmpty()
 }
 
 object ChatCodec {
@@ -89,6 +93,15 @@ object ChatCodec {
             }
             if (x.suggestions.isNotEmpty()) putJsonArray("saran") { x.suggestions.forEach { add(it) } }
             if (x.images.isNotEmpty()) putJsonArray("gambar") { x.images.forEach { add(it) } }
+            if (x.docs.isNotEmpty()) putJsonArray("dokumen") {
+                x.docs.forEach { d ->
+                    addJsonObject {
+                        put("name", d.name)
+                        put("path", d.path)
+                        put("parts", d.parts)
+                    }
+                }
+            }
         }.toString()
     }
 
@@ -117,6 +130,10 @@ object ChatCodec {
             }.orEmpty(),
             suggestions = (o["saran"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
             images = (o["gambar"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+            docs = (o["dokumen"] as? JsonArray)?.mapNotNull { e ->
+                val d = e as? JsonObject ?: return@mapNotNull null
+                DocRef(d.s("name").orEmpty(), d.s("path") ?: return@mapNotNull null, (d["parts"] as? JsonPrimitive)?.intOrNull ?: 1)
+            }.orEmpty(),
         )
     }
 

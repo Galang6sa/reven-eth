@@ -4,6 +4,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Quiz
@@ -112,6 +117,27 @@ fun LazyListScope.overviewItems(
                     }
                 }
             }
+        }
+    }
+
+    item(key = "ov-learn-t") { SectionTitle("Belajar") }
+    item(key = "ov-learn") {
+        val learn by id.sinau.data.Learn.state.collectAsStateWithLifecycle()
+        val terms = learn.terms.count { it.courseId == c.id }
+        val nowMs = now.toInstant().toEpochMilli()
+        val exam = d.exams.filter { it.courseId == c.id && (it.start ?: 0L) > nowMs }.minByOrNull { it.start ?: Long.MAX_VALUE }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (exam != null) {
+                PillButton(
+                    "Persiapan ${if (exam.jenis == 2) "UAS" else "UTS"}", icon = Icons.Rounded.School,
+                    container = Tok.Green, content = Tok.Ink, onClick = { nav.prep(exam.id) },
+                )
+            }
+            PillButton(
+                if (terms > 0) "Glosarium · $terms" else "Glosarium", icon = Icons.Rounded.Book,
+                container = Tok.Card, content = Tok.Ink, onClick = { nav.glossary(c.id) },
+            )
+            PillButton("Rekam kuliah", icon = Icons.Rounded.Mic, container = Tok.Card, content = Tok.Ink, onClick = { nav.recorder(c.id) })
         }
     }
 

@@ -129,6 +129,8 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
     val chat = MutableStateFlow<List<ChatMsg>>(emptyList())
     /** Gambar (path file) & item yang disebut (@) untuk pesan berikutnya. */
     val attachments = MutableStateFlow<List<String>>(emptyList())
+    /** Dokumen terlampir untuk pesan berikutnya, beserta teksnya (diambil di HP). */
+    val docAttachments = MutableStateFlow<List<Pair<id.sinau.ai.DocRef, String>>>(emptyList())
     val mentions = MutableStateFlow<List<SourceRef>>(emptyList())
     private val turnActions = mutableListOf<PendingAction>()
     private val turnSources = mutableListOf<SourceRef>()
@@ -159,6 +161,9 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         onSource = { synchronized(turnSources) { turnSources += it } },
         alarmList = { alarmsForAi() },
         todos = { Planner.state.value.todos },
+        attachedDocs = { chat.value.flatMap { it.extras.docs } },
+        readAttached = { d -> withContext(Dispatchers.IO) { DocText.extract(appCtx, File(d.path)) } },
+        glossary = { Learn.state.value.terms },
     )
     private val session = AiSession(llm, aiTools)
 
@@ -364,6 +369,35 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
 
     fun localFile(url: String, folder: String) = File(filesRoot, "$folder/${fileNameOf(url)}")
 
+    /** PDF hasil konversi ETHOL untuk file PPT/DOC [original] (disimpan di samping unduhan). */
+    fun previewFileOf(original: File): File =
+        File(filesRoot, "pratinjau/${original.parentFile?.name ?: "lain"}/${original.nameWithoutExtension}.pdf")
+
+    /** Konversi PPT/DOC → PDF lewat ETHOL (sekali), lalu [then] dengan file PDF-nya, atau null bila gagal. */
+    fun preview(url: String, original: File, then: (File?) -> Unit) {
+        val pdf = previewFileOf(original)
+        if (pdf.exists() && pdf.length() > 0) {
+            then(pdf)
+            return
+        }
+        if (url in downloading.value) return
+        viewModelScope.launch {
+            downloading.update { it + url }
+            message.value = "Menyiapkan pratinjau…"
+            try {
+                repo.officePreview(url, pdf)
+                then(pdf)
+            } catch (e: AuthExpired) {
+                expired.value = true
+            } catch (e: Exception) {
+                message.value = "Pratinjau gagal, dibuka di app lain."
+                then(null)
+            } finally {
+                downloading.update { it - url }
+            }
+        }
+    }
+
     fun savedCount(): Int = filesRoot.walkTopDown().count { it.isFile && !it.name.endsWith(".part") }
 
     fun download(url: String, folder: String, then: (File) -> Unit = {}) {
@@ -397,7 +431,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         when {
             DocText.readable(f.extension) -> DocText.extract(appCtx, f)
             DocText.needsConversion(f.extension) -> {
-                val pdf = File(appCtx.cacheDir, "konversi/${f.nameWithoutExtension}.pdf")
+                val pdf = previewFileOf(f)
                 if (!pdf.exists()) repo.officePreview(url, pdf)
                 DocText.extract(appCtx, pdf)
             }
@@ -588,8 +622,9 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         val q = text.trim()
         val imgs = attachments.value
         val refs = mentions.value
-        if ((q.isEmpty() && imgs.isEmpty()) || aiStatus.value != null) return
-        val modelText = q.ifEmpty { "Lihat gambar ini." }
+        val docs = docAttachments.value
+        if ((q.isEmpty() && imgs.isEmpty() && docs.isEmpty()) || aiStatus.value != null) return
+        val modelText = q.ifEmpty { if (docs.isNotEmpty()) "Ringkas dokumen ini: poin utama, istilah penting, dan hal yang perlu diperhatikan." else "Lihat gambar ini." }
         val shown = display?.trim()?.ifEmpty { null } ?: modelText
         val cfg = aiConfig.value
         if (!cfg.ready) {
@@ -601,13 +636,18 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         }
         attachments.value = emptyList()
         mentions.value = emptyList()
-        aiStatus.value = if (imgs.isEmpty()) "Berpikir…" else "Melihat gambar…"
+        docAttachments.value = emptyList()
+        aiStatus.value = when {
+            docs.isNotEmpty() -> "Membaca dokumen…"
+            imgs.isNotEmpty() -> "Melihat gambar…"
+            else -> "Berpikir…"
+        }
         viewModelScope.launch {
             try {
                 val tid = threadId.value ?: chatDao.insertThread(
                     ChatThread(title = shown.take(60), createdAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis())
                 ).also { threadId.value = it }
-                val userExtras = ChatExtras(sources = refs, images = imgs)
+                val userExtras = ChatExtras(sources = refs, images = imgs, docs = docs.map { it.first })
                 val userId = chatDao.insertMessage(
                     ChatMessage(threadId = tid, role = "user", text = shown, proposal = ChatCodec.encode(userExtras), createdAt = System.currentTimeMillis())
                 )
@@ -622,11 +662,28 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                         append(")")
                     }
                 }
+                // Isi dokumen hanya dikirim pada giliran ini; di riwayat diganti keterangan supaya hemat kuota.
+                val withDocs = if (docs.isEmpty()) prompt else buildString {
+                    append(prompt)
+                    docs.forEach { (d, text) ->
+                        append("\n\n[Lampiran: ").append(d.name)
+                        if (text.isBlank()) {
+                            append(" — teksnya tidak terbaca (mungkin hasil scan); lihat gambar halamannya bila terlampir.]")
+                        } else {
+                            append(" — bagian 1 dari ").append(d.parts)
+                            if (d.parts > 1) append("; bagian lain bisa dibaca dengan baca_lampiran")
+                            append("]\n").append(id.sinau.ai.DocAttach.part(text, 1))
+                        }
+                    }
+                }
+                val light = if (docs.isEmpty()) null else prompt + docs.joinToString("") { (d, _) ->
+                    "\n[Lampiran: ${d.name} (${d.parts} bagian) — isinya bisa dibaca lagi dengan baca_lampiran]"
+                }
                 val b64 = withContext(Dispatchers.IO) {
                     imgs.mapNotNull { p -> runCatching { android.util.Base64.encodeToString(File(p).readBytes(), android.util.Base64.NO_WRAP) }.getOrNull() }
                 }
                 val answer = try {
-                    session.ask(cfg, systemPrompt(), prompt, b64) { name -> aiStatus.value = toolLabel(name) }
+                    session.ask(cfg, systemPrompt(), withDocs, b64, light) { name -> aiStatus.value = toolLabel(name) }
                 } catch (e: Exception) {
                     "Gagal menghubungi AI: ${e.message ?: "periksa koneksi"}"
                 }
@@ -685,6 +742,85 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
     }
 
     fun removeAttachment(path: String) = attachments.update { it - path }
+
+    /** Lampirkan dokumen (maks 2 per pesan). PDF hasil scan: 3 halaman pertama ikut dikirim sebagai gambar. */
+    fun attachDoc(uri: Uri) {
+        viewModelScope.launch {
+            message.value = "Membaca dokumen…"
+            val res = withContext(Dispatchers.IO) { runCatching { id.sinau.ai.DocAttach.save(appCtx, uri) } }
+            res.onSuccess { (d, text) ->
+                docAttachments.update { (it + (d to text)).takeLast(2) }
+                if (text.isBlank() && d.path.endsWith(".pdf", ignoreCase = true)) {
+                    val pages = withContext(Dispatchers.IO) {
+                        (0 until 3).mapNotNull { p -> runCatching { pageImageForAi(appCtx, File(d.path), p) }.getOrNull() }
+                    }
+                    attachments.update { (it + pages).takeLast(3) }
+                    message.value = "Teks tidak terbaca; halaman pertama dikirim sebagai gambar."
+                } else {
+                    message.value = null
+                }
+            }.onFailure { e -> message.value = e.message ?: "Dokumen tidak bisa dibaca." }
+        }
+    }
+
+    fun removeDoc(path: String) = docAttachments.update { list -> list.filter { it.first.path != path } }
+
+    /** Tanya AI tentang satu halaman dokumen: gambar halaman + teksnya dikirim ke chat baru. */
+    fun askPage(file: File, title: String, page: Int, question: String, courseId: Int?) {
+        viewModelScope.launch {
+            val (img, text) = preparePage(appCtx, file, page)
+            newChat()
+            mentions.value = emptyList()
+            attachments.value = listOfNotNull(img)
+            val c = courseId?.let { data.value.byId[it] }
+            sendAi(
+                buildString {
+                    append("Pertanyaan tentang halaman ").append(page + 1).append(" dari \"").append(title).append('"')
+                    c?.let { append(" (matkul ").append(it.nama).append(", matkul_id ").append(it.id).append(')') }
+                    if (img != null) append(". Gambar halamannya terlampir")
+                    if (text.isNotBlank()) append(". Teks halamannya:\n---\n").append(text).append("\n---\n") else append(".\n")
+                    append("Pertanyaan: ").append(question)
+                },
+                display = "📄 $title · hal. ${page + 1}\n$question",
+            )
+        }
+    }
+
+    // ---------- Rekaman kuliah ----------
+
+    /** Simpan ringkasan (+ transkrip) rekaman sebagai catatan matkul — dipicu tombol pengguna. */
+    fun saveRecordingNote(r: id.sinau.data.Recording) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val body = buildString {
+                append(r.summary.orEmpty().trim())
+                if (r.transcript.isNotBlank()) append("\n\n---\n\n## Transkrip\n\n").append(r.transcript)
+            }
+            val noteId = repo.saveNote(Note(courseId = r.courseId, title = "Rekaman: ${r.title}".take(80), body = body, createdAt = now, updatedAt = now))
+            id.sinau.data.Recordings.update(r.id) { it.copy(noteId = noteId) }
+            message.value = "Ringkasan disimpan ke Catatan."
+        }
+    }
+
+    /** Chat baru dengan transkrip rekaman terlampir sebagai dokumen (pengguna tinggal bertanya). */
+    fun askRecording(r: id.sinau.data.Recording) {
+        if (aiStatus.value != null) return
+        viewModelScope.launch {
+            val text = buildString {
+                r.summary?.let { append("RINGKASAN\n").append(it).append("\n\nTRANSKRIP\n") }
+                append(r.transcript)
+            }
+            val ref = withContext(Dispatchers.IO) {
+                val f = File(id.sinau.ai.DocAttach.dir(appCtx), "transkrip_${r.id}.txt")
+                f.writeText(text)
+                id.sinau.ai.DocRef("Transkrip ${r.title}.txt", f.path, ((text.length + id.sinau.ai.DocAttach.PART - 1) / id.sinau.ai.DocAttach.PART).coerceAtLeast(1))
+            }
+            newChat()
+            mentions.value = emptyList()
+            attachments.value = emptyList()
+            docAttachments.value = listOf(ref to text)
+        }
+    }
 
     // ---------- Catatan dari foto & catatan otomatis ----------
 
@@ -924,6 +1060,23 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                 Study.addDeck(Deck(Planner.newId("d"), s("judul") ?: "Kartu belajar", i("courseId"), s("sumber"), System.currentTimeMillis(), cards))
                 "${cards.size} kartu disimpan. Buka Materi → Belajar & kuis."
             }
+            "glosarium" -> {
+                val cid = i("courseId")
+                val now = System.currentTimeMillis()
+                val base = Planner.newId("g")
+                val terms = (p["istilah"] as? JsonArray).orEmpty().mapIndexedNotNull { idx, el ->
+                    val o = el as? JsonObject ?: return@mapIndexedNotNull null
+                    Term(
+                        id = "$base-$idx", courseId = cid,
+                        term = (o["t"] as? JsonPrimitive)?.contentOrNull ?: return@mapIndexedNotNull null,
+                        def = (o["d"] as? JsonPrimitive)?.contentOrNull ?: return@mapIndexedNotNull null,
+                        source = s("sumber"), materi = s("materi"), page = (o["p"] as? JsonPrimitive)?.intOrNull, at = now,
+                    )
+                }
+                if (terms.isEmpty()) throw IllegalStateException("Istilah kosong")
+                val n = Learn.addTerms(terms)
+                "${terms.size} istilah disimpan ($n baru). Buka halaman matkul → Glosarium."
+            }
             else -> throw IllegalStateException("Aksi tidak dikenal")
         }
     }
@@ -1087,16 +1240,10 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         }
     }
 
-    private fun backupExtras(): Map<String, String> = mapOf(
-        "planner" to Planner.exportJson(),
-        "study" to Study.exportJson(),
-        "infoDosen" to id.sinau.data.CourseInfo.exportJson(appCtx),
-    )
+    private fun backupExtras(): Map<String, String> = id.sinau.data.BackupExtras.collect(appCtx)
 
     private fun restoreExtras(x: Map<String, String>) {
-        x["planner"]?.let { Planner.importJson(it) }
-        x["study"]?.let { Study.importJson(it) }
-        x["infoDosen"]?.let { id.sinau.data.CourseInfo.importJson(appCtx, it) }
+        id.sinau.data.BackupExtras.restore(appCtx, x)
         if (x.isNotEmpty()) refreshAlarms()
     }
 
@@ -1143,6 +1290,7 @@ Aturan:
         "kehadiran" -> "Menghitung kehadiran…"
         "cari" -> "Mencari di catatan & materi…"
         "daftar_materi" -> "Melihat daftar materi…"
+        "baca_lampiran" -> "Membaca lampiran…"
         "baca_materi" -> "Membaca isi materi…"
         "simpan_catatan" -> "Menyiapkan catatan…"
         "usulkan_blok_belajar" -> "Menyusun blok belajar…"

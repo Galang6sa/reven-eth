@@ -157,7 +157,7 @@ object AutoBackup {
             val cr = ctx.contentResolver
             val text = Backup.export(
                 ctx.container.repo.noteList(), ChatDb.get(ctx).dao(),
-                mapOf("planner" to Planner.exportJson(), "study" to Study.exportJson(), "infoDosen" to CourseInfo.exportJson(ctx)),
+                id.sinau.data.BackupExtras.collect(ctx),
             )
             val rootId = DocumentsContract.getTreeDocumentId(tree)
             val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)

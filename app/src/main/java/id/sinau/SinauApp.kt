@@ -22,6 +22,8 @@ class SinauApp : Application() {
         super.onCreate()
         Planner.init(this)
         id.sinau.data.Study.init(this)
+        id.sinau.data.Learn.init(this)
+        id.sinau.data.Recordings.init(this)
         id.sinau.data.Holidays.init(this)
         id.sinau.data.CourseInfo.init(this)
         id.sinau.system.AutoBackup.schedule(this)

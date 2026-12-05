@@ -125,6 +125,24 @@ fun ExamScreen(vm: AppViewModel, nav: Nav, examId: Int) {
             }
         }
 
+        if (!started) {
+            item {
+                FlatCard(color = Tok.Green, onClick = { nav.prep(e.id) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Mode persiapan $label", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Checklist materi, rencana belajar dari AI, kuis, dan glosarium matkul ini.",
+                                style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Blek(Pose.Baca, 64.dp)
+                    }
+                }
+            }
+        }
+
         if (live.loading) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {

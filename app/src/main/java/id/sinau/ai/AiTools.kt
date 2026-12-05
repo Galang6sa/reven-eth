@@ -48,6 +48,11 @@ class AiTools(
     /** Alarm yang ada: custom ("c:<id>") dan otomatis 7 hari ke depan ("p:<kunci>"). */
     private val alarmList: () -> JsonArray = { JsonArray(emptyList()) },
     private val todos: () -> List<Todo> = { emptyList() },
+    /** Dokumen yang dilampirkan pengguna di percakapan ini. */
+    private val attachedDocs: () -> List<DocRef> = { emptyList() },
+    private val readAttached: suspend (DocRef) -> String = { "" },
+    /** Glosarium yang sudah disimpan pengguna. */
+    private val glossary: () -> List<id.sinau.data.Term> = { emptyList() },
 ) {
     val spec: JsonArray = buildJsonArray {
         tool("ringkas_hari_ini", "Ringkasan hari ini: kuliah, tugas belum dikumpulkan, ujian 7 hari ke depan, presensi tidak tercatat.",
@@ -76,6 +81,34 @@ class AiTools(
                 "matkul" to prop("string", "Opsional, sebagian nama matkul untuk mempersempit"),
                 "bagian" to prop("integer", "Opsional, bagian ke- (mulai 1) bila teks panjang"),
             ), listOf("judul"))
+        tool("usulkan_glosarium", "USULKAN istilah glosarium dari materi (pengguna yang menyetujui). Baca materinya dulu dengan baca_materi (semua bagian). Pilih 10–40 istilah penting beserta arti singkat yang mudah dipahami.",
+            mapOf(
+                "matkul_id" to prop("integer", "id matkul"),
+                "sumber" to prop("string", "Judul materi sumber"),
+                "materi" to prop("string", "Opsional, kode materi 'courseId/id' bila disebut pengguna"),
+                "istilah" to buildJsonObject {
+                    put("type", "array")
+                    putJsonObject("items") {
+                        put("type", "object")
+                        putJsonObject("properties") {
+                            put("istilah", prop("string", "Istilah, mis. 'Normalisasi'"))
+                            put("arti", prop("string", "Arti/definisi singkat, 1–2 kalimat, bahasa Indonesia"))
+                            put("halaman", prop("integer", "Opsional, halaman/slide sumber (mulai 1)"))
+                        }
+                        putJsonArray("required") { add("istilah"); add("arti") }
+                    }
+                },
+            ), listOf("istilah"))
+        tool("glosarium", "Cari istilah di glosarium yang sudah disimpan pengguna (arti + sumber halaman).",
+            mapOf(
+                "kata" to prop("string", "Opsional, istilah yang dicari"),
+                "matkul" to prop("string", "Opsional, sebagian nama matkul"),
+            ))
+        tool("baca_lampiran", "Baca bagian lain dari dokumen yang DILAMPIRKAN pengguna di percakapan ini (bukan materi ETHOL).",
+            mapOf(
+                "nama" to prop("string", "Nama file lampiran (boleh sebagian)"),
+                "bagian" to prop("integer", "Bagian ke- (mulai 1)"),
+            ), listOf("nama"))
         tool("daftar_alarm", "Daftar alarm yang aktif (buatan pengguna & otomatis 7 hari ke depan) beserta id-nya.", emptyMap())
         tool("batalkan_alarm", "USULKAN membatalkan alarm (pengguna yang menyetujui). Ambil id dari daftar_alarm.",
             mapOf("id" to prop("string", "id dari daftar_alarm, mis. 'c:1733' atau 'p:kuliah-12-2026-12-07-07.00'")), listOf("id"))
@@ -145,7 +178,7 @@ class AiTools(
             ), listOf("waktu"))
         tool("simpan_catatan", "USULKAN catatan baru (pengguna yang menyetujui). HANYA jika pengguna meminta mencatat.",
             mapOf(
-                "isi" to prop("string", "Isi catatan"),
+                "isi" to prop("string", "Isi catatan. Boleh markdown: ## judul, **tebal**, - poin, 1. nomor, - [ ] checklist, `kode`."),
                 "judul" to prop("string", "Opsional"),
                 "matkul_id" to prop("integer", "Opsional, id matkul"),
             ), listOf("isi"))
@@ -180,6 +213,9 @@ class AiTools(
                 "cari" -> search(d, now, a.str("kata").orEmpty())
                 "daftar_materi" -> listMateri(d, a.str("matkul"))
                 "baca_materi" -> readDoc(d, a.str("judul").orEmpty(), a.str("matkul"), a.int("bagian") ?: 1)
+                "baca_lampiran" -> readAttachment(a.str("nama").orEmpty(), a.int("bagian") ?: 1)
+                "usulkan_glosarium" -> proposeGlossary(d, a)
+                "glosarium" -> glossaryLookup(d, a.str("kata"), a.str("matkul"))
                 "simpan_catatan" -> note(a)
                 "pasang_alarm" -> alarm(a)
                 "usulkan_blok_belajar" -> propose(a)
@@ -598,6 +634,73 @@ class AiTools(
             put("bagian", p)
             put("total_bagian", total)
             put("isi", text.substring((p - 1) * size, minOf(text.length, p * size)))
+        }
+    }
+
+    private fun proposeGlossary(d: AppData, a: JsonObject): JsonObject {
+        val arr = a["istilah"] as? JsonArray ?: return err("istilah kosong")
+        val items = arr.take(60).mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val t = o.str("istilah") ?: return@mapNotNull null
+            val def = o.str("arti") ?: return@mapNotNull null
+            buildJsonObject {
+                put("t", t.take(80))
+                put("d", def.take(600))
+                o.int("halaman")?.let { put("p", it) }
+            }
+        }
+        if (items.isEmpty()) return err("Tidak ada istilah yang valid (butuh istilah + arti)")
+        val cid = a.int("matkul_id")?.takeIf { d.byId.containsKey(it) }
+        val src = a.str("sumber")
+        onAction(PendingAction(
+            "glosarium", "Simpan ${items.size} istilah ke glosarium",
+            listOfNotNull(
+                cid?.let { d.byId[it]?.nama },
+                src,
+                items.take(4).joinToString(", ") { (it["t"] as? JsonPrimitive)?.contentOrNull.orEmpty() } + if (items.size > 4) ", …" else "",
+            ).joinToString(" · "),
+            buildJsonObject {
+                cid?.let { put("courseId", it) }
+                src?.let { put("sumber", it) }
+                a.str("materi")?.let { put("materi", it) }
+                put("istilah", JsonArray(items))
+            },
+        ))
+        return buildJsonObject { put("status", "${items.size} istilah diusulkan; menunggu pengguna menekan Setujui. Jangan tulis ulang semua istilah di jawaban.") }
+    }
+
+    private fun glossaryLookup(d: AppData, q: String?, matkul: String?): JsonElement {
+        val list = glossary().filter { t ->
+            (matkul == null || t.courseId?.let { d.byId[it]?.nama }?.contains(matkul, true) == true) &&
+                (q == null || t.term.contains(q, true) || t.def.contains(q, true))
+        }.take(40)
+        if (list.isEmpty()) return err(if (glossary().isEmpty()) "Glosarium masih kosong." else "Istilah tidak ditemukan di glosarium.")
+        return buildJsonArray {
+            list.forEach { t ->
+                addJsonObject {
+                    put("istilah", t.term)
+                    put("arti", t.def)
+                    t.courseId?.let { put("matkul", d.byId[it]?.nama ?: "-") }
+                    t.source?.let { put("sumber", it) }
+                    t.page?.let { put("halaman", it) }
+                }
+            }
+        }
+    }
+
+    private suspend fun readAttachment(q: String, part: Int): JsonObject {
+        val docs = attachedDocs()
+        if (docs.isEmpty()) return err("Tidak ada dokumen terlampir di percakapan ini.")
+        val doc = docs.lastOrNull { it.name.contains(q, ignoreCase = true) } ?: docs.last()
+        val text = readAttached(doc)
+        if (text.isBlank()) return err("Isi dokumen tidak terbaca (mungkin hasil scan).")
+        val total = ((text.length + DocAttach.PART - 1) / DocAttach.PART).coerceAtLeast(1)
+        val p = part.coerceIn(1, total)
+        return buildJsonObject {
+            put("nama", doc.name)
+            put("bagian", p)
+            put("total_bagian", total)
+            put("isi", DocAttach.part(text, p))
         }
     }
 

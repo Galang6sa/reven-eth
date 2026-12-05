@@ -34,7 +34,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 sealed interface Route {
     data class CoursePage(val id: Int, val tab: CourseTab) : Route
     data class TaskDetail(val id: Int) : Route
-    data class Pdf(val path: String, val title: String) : Route
+    /** [original] = file asli bila [path] hasil konversi PPT/DOC; [page] mulai dari 0. */
+    data class Pdf(val path: String, val title: String, val original: String? = null, val page: Int = 0, val courseId: Int? = null) : Route
     data object Notes : Route
     data object Notifs : Route
     data object Settings : Route
@@ -46,12 +47,16 @@ sealed interface Route {
     data object Study : Route
     data object Search : Route
     data object Wrapped : Route
+    data class Glossary(val courseId: Int?) : Route
+    data class Prep(val examId: Int) : Route
+    data class Recorder(val courseId: Int?) : Route
 }
 
 class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun course(id: Int, tab: CourseTab = CourseTab.Ringkasan) = push(Route.CoursePage(id, tab))
     fun task(id: Int) = push(Route.TaskDetail(id))
-    fun pdf(path: String, title: String) = push(Route.Pdf(path, title))
+    fun pdf(path: String, title: String, original: String? = null, page: Int = 0, courseId: Int? = null) =
+        push(Route.Pdf(path, title, original, page, courseId))
     fun notes() = push(Route.Notes)
     fun notifs() = push(Route.Notifs)
     fun settings() = push(Route.Settings)
@@ -63,6 +68,9 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun study() = push(Route.Study)
     fun search() = push(Route.Search)
     fun wrapped() = push(Route.Wrapped)
+    fun glossary(courseId: Int?) = push(Route.Glossary(courseId))
+    fun prep(examId: Int) = push(Route.Prep(examId))
+    fun recorder(courseId: Int?) = push(Route.Recorder(courseId))
     /** Buka tab/tujuan lewat jalur deep link yang sama dengan notifikasi & widget ("tugas", "agenda", "materi", "home"). */
     fun open(target: String) { DeepLinks.target.value = target }
 }
@@ -151,6 +159,7 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
                 nav.ai(null)
             }
             l == "cari" -> nav.search()
+            l == "rekam" -> nav.recorder(null)
             // Dari tombol "Presensi sekarang" di notifikasi: presensi_now:<courseId>:<key>
             l.startsWith("presensi_now:") -> {
                 stack.clear(); tab = Tab.Beranda
@@ -234,7 +243,7 @@ private fun BoxScope.ShellContent(
         }
         is Route.CoursePage -> key(top) { CourseScreen(vm, nav, top.id, top.tab) }
         is Route.TaskDetail -> key(top) { TaskDetailScreen(vm, nav, top.id) }
-        is Route.Pdf -> key(top) { PdfViewerScreen(top.path, top.title, nav.pop) }
+        is Route.Pdf -> key(top) { DocViewerScreen(vm, nav, top.path, top.title, top.original, top.page, top.courseId) }
         Route.Notes -> NotesScreen(vm, nav)
         Route.Notifs -> NotifScreen(vm, nav)
         Route.Settings -> SettingsScreen(vm, nav, onLogout)
@@ -246,5 +255,8 @@ private fun BoxScope.ShellContent(
         Route.Study -> StudyScreen(vm, nav)
         Route.Search -> SearchScreen(vm, nav)
         Route.Wrapped -> WrappedScreen(vm, nav)
+        is Route.Glossary -> key(top) { GlossaryScreen(vm, nav, top.courseId) }
+        is Route.Prep -> key(top) { PrepScreen(vm, nav, top.examId) }
+        is Route.Recorder -> key(top) { RecorderScreen(vm, nav, top.courseId) }
     }
 }

@@ -1,12 +1,7 @@
 package id.sinau.ui
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
-import android.os.ParcelFileDescriptor
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,8 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,8 +34,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.sinau.data.Course
 import id.sinau.data.Materi
 import id.sinau.data.isDownloadable
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class MateriTab { Materi, Catatan }
@@ -59,11 +50,25 @@ fun latestMateri(all: List<Materi>, n: Int): List<Materi> {
     else files.takeLast(n).reversed()
 }
 
-/** Tautan → browser. File → unduh dulu bila belum ada, lalu PDF di app, lainnya di app lain. */
-fun openMaterial(ctx: Context, vm: AppViewModel, nav: Nav, url: String, folder: String, title: String) {
+/** Format yang bisa dikonversi ETHOL ke PDF untuk dilihat di Sinau (sama seperti pratinjau web ETHOL). */
+val OFFICE_PREVIEW = setOf("ppt", "pptx", "doc", "docx")
+
+/**
+ * Tautan → browser. File → unduh dulu bila belum ada. PDF dibuka di penampil Sinau; PPT/DOC dikonversi
+ * server ETHOL ke PDF dulu (disimpan, jadi berikutnya bisa offline); lainnya di app lain.
+ */
+fun openMaterial(ctx: Context, vm: AppViewModel, nav: Nav, url: String, folder: String, title: String, page: Int = 0) {
     if (!isDownloadable(url)) { openUrl(ctx, url); return }
+    val courseId = folder.substringAfter("materi/", "").substringBefore('/').toIntOrNull()
     val open: (File) -> Unit = { f ->
-        if (f.extension.equals("pdf", ignoreCase = true)) nav.pdf(f.path, title) else openLocalFile(ctx, f)
+        val ext = f.extension.lowercase()
+        when (ext) {
+            "pdf" -> nav.pdf(f.path, title, page = page, courseId = courseId)
+            in OFFICE_PREVIEW -> vm.preview(url, f) { pdf ->
+                if (pdf != null) nav.pdf(pdf.path, title, original = f.path, page = page, courseId = courseId) else openLocalFile(ctx, f)
+            }
+            else -> openLocalFile(ctx, f)
+        }
     }
     val local = vm.localFile(url, folder)
     if (local.exists()) open(local) else vm.download(url, folder, open)
@@ -231,75 +236,5 @@ fun MateriScreen(vm: AppViewModel, nav: Nav) {
                 }
             }
         }
-    }
-}
-
-/** Penampil PDF ringan: halaman dirender satu per satu saat terlihat. */
-@Composable
-fun PdfViewerScreen(path: String, title: String, onBack: () -> Unit) {
-    val ctx = LocalContext.current
-    val file = remember(path) { File(path) }
-    val renderer = remember(file) {
-        runCatching { PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) }.getOrNull()
-    }
-    DisposableEffect(renderer) {
-        onDispose { renderer?.let { r -> synchronized(r) { r.close() } } }
-    }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", onBack)
-            Spacer(Modifier.width(10.dp))
-            Text(
-                title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
-            PillButton("App lain", onClick = { openLocalFile(ctx, file) }, primary = false)
-        }
-        if (renderer == null) {
-            Box(Modifier.padding(16.dp)) { EmptyNote("PDF tidak bisa dibuka di sini. Coba \"App lain\".") }
-        } else {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val widthPx = constraints.maxWidth
-                LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(renderer.pageCount) { i -> PdfPage(renderer, i, widthPx) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PdfPage(r: PdfRenderer, index: Int, widthPx: Int) {
-    val bmp by produceState<ImageBitmap?>(null, r, index, widthPx) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                synchronized(r) {
-                    val page = r.openPage(index)
-                    try {
-                        val w = widthPx.coerceIn(1, 1440)
-                        val h = (w.toFloat() * page.height / page.width).toInt().coerceAtLeast(1)
-                        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        b.eraseColor(android.graphics.Color.WHITE)
-                        page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        b.asImageBitmap()
-                    } finally {
-                        page.close()
-                    }
-                }
-            }.getOrNull()
-        }
-    }
-    val shape = RoundedCornerShape(12.dp)
-    val img = bmp
-    if (img == null) {
-        Box(Modifier.fillMaxWidth().aspectRatio(0.707f).clip(shape).background(Tok.Card))
-    } else {
-        Image(
-            bitmap = img, contentDescription = "Halaman ${index + 1}",
-            modifier = Modifier.fillMaxWidth().clip(shape).border(1.dp, Tok.Line, shape),
-        )
     }
 }

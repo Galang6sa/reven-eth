@@ -164,12 +164,15 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
         system: String,
         text: String,
         images: List<String> = emptyList(),
+        /** Teks pengganti di riwayat setelah giliran ini (mis. isi dokumen lampiran diganti keterangan singkat). */
+        light: String? = null,
         onTool: (String) -> Unit,
     ): String {
         val mark = history.size
         fun lighten() {
-            if (images.isNotEmpty() && mark < history.size) {
-                history[mark] = buildJsonObject { put("role", "user"); put("content", "$text\n[${images.size} gambar dilampirkan]") }
+            if ((images.isNotEmpty() || light != null) && mark < history.size) {
+                val kept = (light ?: text) + if (images.isNotEmpty()) "\n[${images.size} gambar dilampirkan]" else ""
+                history[mark] = buildJsonObject { put("role", "user"); put("content", kept) }
             }
         }
         try {

@@ -293,12 +293,13 @@ private fun Summary(score: Int, total: Int, onAgain: () -> Unit, onExit: () -> U
 
 /** Pilih satu file materi (untuk dibuat kuis). */
 @Composable
-fun MateriPicker(vm: AppViewModel, onDismiss: () -> Unit, onPick: (id.sinau.data.Materi) -> Unit) {
+fun MateriPicker(vm: AppViewModel, onDismiss: () -> Unit, courseId: Int? = null, onPick: (id.sinau.data.Materi) -> Unit) {
     val d by vm.data.collectAsStateWithLifecycle()
     val materi by vm.materi.collectAsStateWithLifecycle()
     var q by remember { mutableStateOf("") }
     val shown = remember(materi, q) {
-        materi.filter { it.url != null && (q.isBlank() || it.title.contains(q, true) || d.byId[it.courseId]?.nama?.contains(q, true) == true) }
+        materi.filter { it.url != null && (courseId == null || it.courseId == courseId) }
+            .filter { q.isBlank() || it.title.contains(q, true) || d.byId[it.courseId]?.nama?.contains(q, true) == true }
             .sortedByDescending { it.date ?: 0L }.take(60)
     }
     AlertDialog(

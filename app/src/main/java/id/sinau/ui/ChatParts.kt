@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.EditCalendar
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,6 +64,7 @@ private fun kindIcon(kind: String): ImageVector = when (kind) {
     "jadwal" -> Icons.Outlined.EditCalendar
     "blok" -> Icons.Outlined.CalendarMonth
     "kuis" -> Icons.Rounded.Quiz
+    "glosarium" -> Icons.Rounded.Description
     "tugas" -> Icons.Outlined.TaskAlt
     "materi" -> Icons.Rounded.Description
     "kehadiran", "jadwal_src" -> Icons.Outlined.CalendarMonth
@@ -75,7 +79,7 @@ fun ActionCards(actions: List<PendingAction>, onDecide: (Int, Boolean) -> Unit, 
             val bg = when (a.kind) {
                 "alarm", "batal_alarm" -> Tok.PinkSoft
                 "todo" -> Tok.GreenSoft
-                "jadwal", "blok", "kuis" -> Tok.BlueSoft
+                "jadwal", "blok", "kuis", "glosarium" -> Tok.BlueSoft
                 else -> Tok.Surface
             }
             FlatCard(color = bg, padding = PaddingValues(14.dp)) {
@@ -225,9 +229,14 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
     val ctx = LocalContext.current
     val atts by vm.attachments.collectAsStateWithLifecycle()
     val refs by vm.mentions.collectAsStateWithLifecycle()
+    val docs by vm.docAttachments.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf(false) }
+    var attachMenu by remember { mutableStateOf(false) }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.attachImage(uri)
+    }
+    val pickDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.attachDoc(uri)
     }
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
@@ -236,13 +245,14 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
     if (picking) MentionPicker(vm) { picking = false }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        if (atts.isNotEmpty() || refs.isNotEmpty()) {
+        if (atts.isNotEmpty() || refs.isNotEmpty() || docs.isNotEmpty()) {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 atts.forEach { p -> Thumb(p, 56) { vm.removeAttachment(p) } }
+                docs.forEach { (d, _) -> DocChip(d.name, onRemove = { vm.removeDoc(d.path) }) }
                 refs.forEach { r ->
                     Row(
                         Modifier.clip(CircleShape).background(Tok.BlueSoft).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -258,8 +268,26 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
             }
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            SmallRound(Icons.Rounded.AddPhotoAlternate, "Lampirkan gambar") {
-                pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            Box {
+                SmallRound(Icons.Rounded.AttachFile, "Lampirkan gambar atau dokumen") { attachMenu = true }
+                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, containerColor = Tok.Paper) {
+                    DropdownMenuItem(
+                        text = { Text("Gambar") },
+                        leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, null) },
+                        onClick = {
+                            attachMenu = false
+                            pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Dokumen (PDF, Word, PPT, teks)") },
+                        leadingIcon = { Icon(Icons.Rounded.Description, null) },
+                        onClick = {
+                            attachMenu = false
+                            pickDoc.launch(id.sinau.ai.DocAttach.types)
+                        },
+                    )
+                }
             }
             Spacer(Modifier.width(6.dp))
             SmallRound(Icons.Rounded.AlternateEmail, "Sebut tugas atau materi") { picking = true }
@@ -278,7 +306,7 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
                 },
             )
             Spacer(Modifier.width(8.dp))
-            val can = enabled && (value.isNotBlank() || atts.isNotEmpty())
+            val can = enabled && (value.isNotBlank() || atts.isNotEmpty() || docs.isNotEmpty())
             if (!can && enabled && value.isBlank()) {
                 Box(
                     Modifier.size(52.dp).clip(CircleShape).background(Tok.Surface).clickable {
@@ -303,6 +331,36 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
             }
         }
     }
+}
+
+/** Chip dokumen terlampir (di komposer dengan tombol hapus, di gelembung bisa diketuk untuk dibuka). */
+@Composable
+fun DocChip(name: String, onClick: (() -> Unit)? = null, onRemove: (() -> Unit)? = null) {
+    Row(
+        Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(14.dp)).background(Tok.PinkSoft)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(start = 10.dp, end = if (onRemove != null) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Description, null, tint = Tok.Ink, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (onRemove != null) {
+            Box(Modifier.size(24.dp).clip(CircleShape).clickable(onClick = onRemove), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Close, "Hapus lampiran", modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+/** Buka dokumen lampiran chat: PDF di penampil Sinau, lainnya di app lain. */
+fun openChatDoc(ctx: android.content.Context, nav: Nav, d: id.sinau.ai.DocRef) {
+    val f = java.io.File(d.path)
+    if (!f.exists()) {
+        android.widget.Toast.makeText(ctx, "File lampiran sudah tidak ada.", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    if (f.extension.equals("pdf", ignoreCase = true)) nav.pdf(f.path, d.name) else openLocalFile(ctx, f)
 }
 
 @Composable

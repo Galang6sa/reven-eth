@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-files-path name="files" path="." />
+    <!-- Lampiran dokumen chat, gambar catatan, dan rekaman kuliah (hanya dibagikan bila pengguna membukanya). -->
+    <files-path name="chat_doc" path="chat_doc/" />
+    <files-path name="catatan_img" path="catatan_img/" />
+    <files-path name="rekaman" path="rekaman/" />
 </paths>
