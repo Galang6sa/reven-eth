@@ -22,6 +22,9 @@ import id.sinau.container
 import id.sinau.data.Todo
 import id.sinau.data.ScheduleChange
 import id.sinau.data.Planner
+import id.sinau.data.Deck
+import id.sinau.data.StudyCard
+import id.sinau.data.Study
 import id.sinau.data.*
 import id.sinau.system.AlarmPrefs
 import id.sinau.system.Alarms
@@ -205,6 +208,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                 message.value = "Gagal sinkron. Menampilkan data terakhir."
             } finally {
                 refreshAlarms()
+                autoNotes()
                 syncing.value = false
                 lastSync.value = repo.lastSync
                 now.value = ZonedDateTime.now(WIB)
@@ -672,6 +676,76 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
     }
 
     fun removeAttachment(path: String) = attachments.update { it - path }
+
+    // ---------- Catatan dari foto & catatan otomatis ----------
+
+    /**
+     * Foto papan tulis/slide → chat baru dengan foto terlampir → AI menyalin & merapikan,
+     * lalu mengusulkan catatan (tetap lewat tombol Setujui).
+     */
+    fun photoToNote(uri: Uri, courseId: Int?) {
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) { runCatching { ImageAttach.save(appCtx, uri) }.getOrNull() }
+            if (path == null) {
+                message.value = "Foto tidak bisa dibaca."
+                return@launch
+            }
+            newChat()
+            mentions.value = emptyList()
+            attachments.value = listOf(path)
+            val c = courseId?.let { data.value.byId[it] }
+            sendAi(
+                "Ini foto papan tulis/slide kuliah" + (c?.let { " ${it.nama} (matkul_id ${it.id})" } ?: "") +
+                    ". Salin isinya jadi catatan yang rapi: poin-poin, rumus/kode ditulis jelas, tandai bagian yang tidak terbaca. " +
+                    "Lalu panggil simpan_catatan dengan judul yang sesuai.",
+            )
+        }
+    }
+
+    private val uiPrefs = appCtx.getSharedPreferences("sinau_ui", Context.MODE_PRIVATE)
+    val autoNote = MutableStateFlow(uiPrefs.getBoolean("autoNote", true))
+
+    fun setAutoNote(v: Boolean) {
+        uiPrefs.edit().putBoolean("autoNote", v).apply()
+        autoNote.value = v
+        if (v) autoNotes()
+    }
+
+    /**
+     * Draf catatan otomatis untuk tiap kuliah hari ini yang sudah mulai: judul, pertemuan ke-, jam & ruang,
+     * materi terbaru matkul itu, dan tempat menulis. Tidak dibuat dua kali.
+     */
+    fun autoNotes() {
+        if (!autoNote.value) return
+        viewModelScope.launch {
+            runCatching {
+                val now = ZonedDateTime.now(WIB)
+                val nowMs = now.toInstant().toEpochMilli()
+                val today = now.toLocalDate()
+                val d = data.value
+                val existing = repo.noteList()
+                classesOn(today, d.slots, d.byId).filter { !now.isBefore(it.start) }.forEach { c ->
+                    val title = "Kuliah ${c.course.nama} · ${dayName(today)} ${dateLabel(today)}"
+                    if (existing.any { it.courseId == c.course.id && it.title == title }) return@forEach
+                    val meeting = d.sessionsByCourse[c.course.id].orEmpty().count { it.time <= nowMs + 3_600_000L }.coerceAtLeast(1)
+                    val recent = materi.value
+                        .filter { it.courseId == c.course.id && it.url != null && (it.date ?: 0L) > nowMs - 8 * 86_400_000L }
+                        .take(4)
+                    val body = buildString {
+                        append("Pertemuan ke-$meeting · ${c.start.format(hm)}–${c.end.format(hm)}")
+                        c.slot.room?.let { append(" · $it") }
+                        append("\n")
+                        if (recent.isNotEmpty()) append("Materi terbaru: ${recent.joinToString("; ") { it.title }}\n")
+                        append("\nCatatan:\n• ")
+                    }
+                    val t = System.currentTimeMillis()
+                    repo.saveNote(Note(courseId = c.course.id, title = title, body = body, createdAt = t, updatedAt = t))
+                }
+            }
+        }
+    }
+
+    suspend fun searchChats(q: String): List<ChatMessage> = runCatching { chatDao.search(q.trim()) }.getOrDefault(emptyList())
     fun addMention(r: SourceRef) = mentions.update { (it.filterNot { m -> m.kind == r.kind && m.ref == r.ref } + r).takeLast(5) }
     fun removeMention(r: SourceRef) = mentions.update { it - r }
 
@@ -795,6 +869,22 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                 val n = CalendarSync.addStudyBlocks(appCtx, blocks)
                 if (n <= 0) throw IllegalStateException("Aktifkan sinkron kalender di Pengaturan dulu.")
                 "$n blok belajar ditambahkan ke kalender."
+            }
+            "kuis" -> {
+                val cards = (p["kartu"] as? JsonArray).orEmpty().mapIndexedNotNull { idx, el ->
+                    val o = el as? JsonObject ?: return@mapIndexedNotNull null
+                    StudyCard(
+                        id = "k$idx",
+                        q = (o["q"] as? JsonPrimitive)?.contentOrNull ?: return@mapIndexedNotNull null,
+                        options = (o["options"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+                        answer = (o["answer"] as? JsonPrimitive)?.intOrNull ?: -1,
+                        back = (o["back"] as? JsonPrimitive)?.contentOrNull,
+                        explain = (o["explain"] as? JsonPrimitive)?.contentOrNull,
+                    )
+                }
+                if (cards.isEmpty()) throw IllegalStateException("Kartu kosong")
+                Study.addDeck(Deck(Planner.newId("d"), s("judul") ?: "Kartu belajar", i("courseId"), s("sumber"), System.currentTimeMillis(), cards))
+                "${cards.size} kartu disimpan. Buka Materi → Belajar & kuis."
             }
             else -> throw IllegalStateException("Aksi tidak dikenal")
         }
@@ -981,6 +1071,7 @@ Aturan:
 - SEMUA perubahan hanya DIUSULKAN dan baru terjadi setelah pengguna menekan "Setujui" di kartu chat: pasang_alarm, batalkan_alarm, tambah_todo, ubah_jadwal, simpan_catatan, usulkan_blok_belajar. Jangan pernah bilang sudah dipasang/dibatalkan/ditambahkan; bilang "cek kartunya lalu tekan Setujui".
 - Untuk menyusun jadwal belajar: pakai alat jadwal dan slot_kosong, lalu panggil usulkan_blok_belajar dengan format YYYY-MM-DDTHH:mm.
 - Batalkan alarm: panggil daftar_alarm dulu untuk mendapat id, lalu batalkan_alarm.
+- Kuis/kartu belajar/latihan soal dari materi: baca_materi dulu (semua bagian kalau perlu), lalu panggil buat_kartu_belajar berisi 8–15 kartu (campur pilihan ganda 4 opsi dan kartu hafalan, sertakan penjelasan + halaman/slide). Di jawaban cukup ringkas jumlah & topiknya, jangan tulis ulang semua soal.
 - Pengumuman yang ditempel pengguna (mis. dari grup WA) atau foto/gambar pengumuman: baca baik-baik. Perubahan jadwal minggu tertentu (kuliah pindah/libur/pengganti) → ubah_jadwal (cek dulu jadwal untuk matkul_id dan jam aslinya). Tugas/kuis/pengumpulan baru → tambah_todo dengan tenggatnya. Sebutkan ringkas apa saja yang kamu usulkan.
 - Panggil simpan_catatan hanya kalau pengguna meminta mencatat; pasang_alarm hanya kalau pengguna meminta alarm atau minta dibangunkan.
 - Kalau pengguna melampirkan gambar (foto papan tulis, jadwal, soal, pengumuman), baca isinya dan jawab berdasarkan gambar itu.
@@ -1008,6 +1099,7 @@ Aturan:
         "daftar_todo" -> "Melihat to-do…"
         "tambah_todo" -> "Menyiapkan to-do…"
         "ubah_jadwal" -> "Menyiapkan perubahan jadwal…"
+        "buat_kartu_belajar" -> "Menyusun kartu belajar…"
         else -> "Bekerja…"
     }
 

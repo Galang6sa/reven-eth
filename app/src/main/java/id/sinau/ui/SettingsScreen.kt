@@ -216,6 +216,38 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
             }
         }
 
+        item {
+            val auto by vm.autoNote.collectAsStateWithLifecycle()
+            FlatCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Catatan otomatis", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Saat kuliah mulai, Sinau membuat draf catatan (pertemuan ke-, jam, ruang, materi terbaru).",
+                            style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(
+                        checked = auto, onCheckedChange = { vm.setAutoNote(it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Tok.OnInk, checkedTrackColor = Tok.Ink),
+                    )
+                }
+            }
+        }
+        item {
+            FlatCard(color = Tok.Pink, onClick = { nav.wrapped() }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Rekap semester", style = MaterialTheme.typography.titleMedium)
+                        Text("Kehadiran, tugas, matkul paling rajin, dan belajar, dalam kartu yang bisa dibagikan.",
+                            style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
+                    }
+                    Blek(Pose.Senang, 72.dp)
+                }
+            }
+        }
+
         item { SectionTitle("Maskot") }
         item {
             FlatCard {
@@ -321,7 +353,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
         }
         item {
             Text(
-                "Sinau v0.9 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
+                "Sinau v1.0 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
                 color = Tok.Ink3, modifier = Modifier.padding(start = 4.dp),
             )
         }

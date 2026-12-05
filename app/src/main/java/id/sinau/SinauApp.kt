@@ -21,6 +21,7 @@ class SinauApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Planner.init(this)
+        id.sinau.data.Study.init(this)
         container = AppContainer(this)
         Notifs.createChannels(this)
         Alarms.createChannel(this)

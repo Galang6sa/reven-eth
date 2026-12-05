@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ private fun kindIcon(kind: String): ImageVector = when (kind) {
     "todo" -> Icons.Outlined.TaskAlt
     "jadwal" -> Icons.Outlined.EditCalendar
     "blok" -> Icons.Outlined.CalendarMonth
+    "kuis" -> Icons.Rounded.Quiz
     "tugas" -> Icons.Outlined.TaskAlt
     "materi" -> Icons.Rounded.Description
     "kehadiran", "jadwal_src" -> Icons.Outlined.CalendarMonth
@@ -73,7 +75,7 @@ fun ActionCards(actions: List<PendingAction>, onDecide: (Int, Boolean) -> Unit, 
             val bg = when (a.kind) {
                 "alarm", "batal_alarm" -> Tok.PinkSoft
                 "todo" -> Tok.GreenSoft
-                "jadwal", "blok" -> Tok.BlueSoft
+                "jadwal", "blok", "kuis" -> Tok.BlueSoft
                 else -> Tok.Surface
             }
             FlatCard(color = bg, padding = PaddingValues(14.dp)) {

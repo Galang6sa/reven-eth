@@ -122,6 +122,7 @@ fun KehadiranScreen(vm: AppViewModel, nav: Nav) {
             }
             item { SectionTitle("Riwayat terbaru") }
             item { RecentCard(st.recent, d) }
+            item { PillButton("Lihat rekap semester", onClick = { nav.wrapped() }, container = Tok.Pink, content = Tok.Ink, modifier = Modifier.fillMaxWidth()) }
         }
     }
 }

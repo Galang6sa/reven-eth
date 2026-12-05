@@ -43,6 +43,9 @@ sealed interface Route {
     data class ExamPage(val id: Int) : Route
     data object Alarms : Route
     data object Kehadiran : Route
+    data object Study : Route
+    data object Search : Route
+    data object Wrapped : Route
 }
 
 class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
@@ -57,6 +60,9 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun exam(id: Int) = push(Route.ExamPage(id))
     fun alarms() = push(Route.Alarms)
     fun kehadiran() = push(Route.Kehadiran)
+    fun study() = push(Route.Study)
+    fun search() = push(Route.Search)
+    fun wrapped() = push(Route.Wrapped)
     /** Buka tab/tujuan lewat jalur deep link yang sama dengan notifikasi & widget ("tugas", "agenda", "materi", "home"). */
     fun open(target: String) { DeepLinks.target.value = target }
 }
@@ -128,6 +134,8 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
             l.startsWith("course:") -> l.substringAfter(':').toIntOrNull()?.let { nav.course(it) }
             l == "agenda" -> { stack.clear(); tab = Tab.Agenda }
             l == "materi" -> { stack.clear(); tab = Tab.Materi }
+            l == "belajar" -> nav.study()
+            l == "cari" -> nav.search()
             // Dari tombol "Presensi sekarang" di notifikasi: presensi_now:<courseId>:<key>
             l.startsWith("presensi_now:") -> {
                 stack.clear(); tab = Tab.Beranda
@@ -220,5 +228,8 @@ private fun BoxScope.ShellContent(
         is Route.ExamPage -> key(top) { ExamScreen(vm, nav, top.id) }
         Route.Alarms -> AlarmScreen(vm, nav)
         Route.Kehadiran -> KehadiranScreen(vm, nav)
+        Route.Study -> StudyScreen(vm, nav)
+        Route.Search -> SearchScreen(vm, nav)
+        Route.Wrapped -> WrappedScreen(vm, nav)
     }
 }

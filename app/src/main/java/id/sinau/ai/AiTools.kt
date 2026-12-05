@@ -114,6 +114,30 @@ class AiTools(
                     putJsonArray("required") { add("matkul_id"); add("jenis"); add("tanggal") }
                 }
             }), listOf("perubahan"))
+        tool("buat_kartu_belajar", "USULKAN satu set kartu belajar/kuis (pengguna yang menyetujui). Untuk kuis dari materi: baca_materi dulu.",
+            mapOf(
+                "judul" to prop("string", "Judul set, mis. 'Kuis Topik 7 – Normalisasi'"),
+                "matkul_id" to prop("integer", "Opsional, id matkul"),
+                "sumber" to prop("string", "Opsional, judul materi sumber"),
+                "kartu" to buildJsonObject {
+                    put("type", "array")
+                    putJsonObject("items") {
+                        put("type", "object")
+                        putJsonObject("properties") {
+                            put("tanya", prop("string", "Pertanyaan / sisi depan kartu"))
+                            put("pilihan", buildJsonObject {
+                                put("type", "array")
+                                putJsonObject("items") { put("type", "string") }
+                                put("description", "Untuk pilihan ganda: 4 opsi. Kosongkan untuk kartu hafalan.")
+                            })
+                            put("jawaban_benar", prop("integer", "Pilihan ganda: indeks opsi benar (mulai 0)"))
+                            put("jawaban", prop("string", "Kartu hafalan: jawaban / sisi belakang"))
+                            put("penjelasan", prop("string", "Opsional, alasan singkat + halaman/slide sumber"))
+                        }
+                        putJsonArray("required") { add("tanya") }
+                    }
+                },
+            ), listOf("judul", "kartu"))
         tool("pasang_alarm", "USULKAN alarm berbunyi pada waktu tertentu (pengguna yang menyetujui). HANYA jika pengguna meminta alarm/dibangunkan/diingatkan dengan bunyi.",
             mapOf(
                 "waktu" to prop("string", "YYYY-MM-DDTHH:mm (WIB)"),
@@ -164,6 +188,7 @@ class AiTools(
                 "daftar_todo" -> todoList(d)
                 "tambah_todo" -> addTodos(d, a)
                 "ubah_jadwal" -> changeSchedule(d, a)
+                "buat_kartu_belajar" -> makeDeck(d, a)
                 else -> err("Alat tidak dikenal: $name")
             }
         } catch (e: Exception) {
@@ -241,6 +266,47 @@ class AiTools(
         }
         if (n == 0) return err("Tidak ada item yang valid")
         return buildJsonObject { put("status", "$n to-do diusulkan; menunggu pengguna menekan Setujui") }
+    }
+
+    private fun makeDeck(d: AppData, a: JsonObject): JsonObject {
+        val arr = a["kartu"] as? JsonArray ?: return err("kartu kosong")
+        val cards = arr.take(40).mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val q = o.str("tanya") ?: return@mapNotNull null
+            val opts = (o["pilihan"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }?.filter { it.isNotBlank() }.orEmpty()
+            val idx = o.int("jawaban_benar") ?: -1
+            val back = o.str("jawaban")
+            if (opts.size >= 2 && idx !in opts.indices && back == null) return@mapNotNull null
+            if (opts.size < 2 && back == null) return@mapNotNull null
+            buildJsonObject {
+                put("q", q)
+                if (opts.size >= 2 && idx in opts.indices) {
+                    putJsonArray("options") { opts.take(6).forEach { add(it) } }
+                    put("answer", idx)
+                }
+                back?.let { put("back", it) }
+                o.str("penjelasan")?.let { put("explain", it) }
+            }
+        }
+        if (cards.isEmpty()) return err("Tidak ada kartu yang valid (pilihan ganda butuh pilihan + jawaban_benar, kartu hafalan butuh jawaban)")
+        val judul = a.str("judul") ?: "Kartu belajar"
+        val cid = a.int("matkul_id")?.takeIf { d.byId.containsKey(it) }
+        val choice = cards.count { it.containsKey("options") }
+        onAction(PendingAction(
+            "kuis", "Simpan ${cards.size} kartu: $judul",
+            listOfNotNull(
+                cid?.let { d.byId[it]?.nama },
+                if (choice > 0) "$choice pilihan ganda" else null,
+                if (cards.size - choice > 0) "${cards.size - choice} kartu hafalan" else null,
+            ).joinToString(" · "),
+            buildJsonObject {
+                put("judul", judul)
+                cid?.let { put("courseId", it) }
+                a.str("sumber")?.let { put("sumber", it) }
+                put("kartu", JsonArray(cards))
+            },
+        ))
+        return buildJsonObject { put("status", "${cards.size} kartu diusulkan; menunggu pengguna menekan Setujui. Jangan tulis ulang semua soal di jawaban.") }
     }
 
     private fun changeSchedule(d: AppData, a: JsonObject): JsonObject {

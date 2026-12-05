@@ -1,6 +1,12 @@
 package id.sinau.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -107,6 +113,25 @@ fun LazyListScope.overviewItems(
     }
 
     item(key = "ov-note-t") { SectionTitle("Catatan", action = "Tulis") { nav.editor(null, c.id) } }
+    item(key = "ov-note-ai") {
+        val capture = rememberBoardCapture(vm, nav, c.id)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton("Foto papan tulis", onClick = capture, icon = Icons.Rounded.PhotoCamera, container = Tok.Pink, content = Tok.Ink)
+            if (latest.isNotEmpty()) {
+                PillButton("Ringkas materi", icon = Icons.Rounded.AutoAwesome, container = Tok.Card, content = Tok.Ink, onClick = {
+                    nav.ai(
+                        "Ringkas materi terbaru matkul ${c.nama} (matkul_id ${c.id}): " +
+                            latest.joinToString("; ") { "[[materi:${it.courseId}/${it.id}]]" } +
+                            ". Baca isinya, buat ringkasan poin penting untuk pertemuan ini, lalu usulkan simpan_catatan.",
+                    )
+                })
+                PillButton("Kuis", icon = Icons.Rounded.Quiz, container = Tok.Card, content = Tok.Ink, onClick = {
+                    val m = latest.first()
+                    nav.ai("Buat kuis dan kartu belajar dari materi [[materi:${m.courseId}/${m.id}]] \"${m.title}\" (matkul_id ${c.id}). Baca isinya dulu, lalu panggil buat_kartu_belajar.")
+                })
+            }
+        }
+    }
     if (notes.isEmpty()) {
         item(key = "ov-note-empty") {
             Appear(4) {

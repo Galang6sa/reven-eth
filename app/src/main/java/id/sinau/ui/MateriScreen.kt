@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -149,10 +150,38 @@ fun MateriScreen(vm: AppViewModel, nav: Nav) {
             }
         }
         item { Segmented(listOf(MateriTab.Materi to "Materi", MateriTab.Catatan to "Catatan"), tab, fill = true) { tab = it } }
+        if (tab == MateriTab.Materi && query.isBlank()) {
+            item {
+                val study by id.sinau.data.Study.state.collectAsStateWithLifecycle()
+                val due = study.decks.sumOf { id.sinau.data.Study.dueCount(it) }
+                FlatCard(color = Tok.BlueSoft, onClick = { nav.study() }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Belajar & kuis", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                when {
+                                    study.decks.isEmpty() -> "AI bikin soal & kartu hafalan dari materimu"
+                                    due > 0 -> "$due kartu waktunya diulang"
+                                    else -> "${study.decks.size} set kartu · semua aman dulu"
+                                },
+                                style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                            )
+                        }
+                        Blek(if (due > 0) Pose.Mikir else Pose.Baca, 72.dp)
+                    }
+                }
+            }
+        }
         item { SearchField(query, { query = it }, if (tab == MateriTab.Materi) "Cari judul materi…" else "Cari catatan…") }
 
         if (tab == MateriTab.Catatan) {
-            item { PillButton("Catatan baru", onClick = { nav.editor(null, vm.currentCourseId()) }, icon = Icons.Rounded.Add) }
+            item {
+                val capture = rememberBoardCapture(vm, nav, vm.currentCourseId())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton("Catatan baru", onClick = { nav.editor(null, vm.currentCourseId()) }, icon = Icons.Rounded.Add)
+                    PillButton("Foto papan tulis", onClick = capture, icon = Icons.Rounded.PhotoCamera, container = Tok.Pink, content = Tok.Ink)
+                }
+            }
             if (foundNotes.isEmpty()) {
                 item {
                     EmptyNote(

@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
@@ -152,7 +153,9 @@ fun Blek(
     val chosen = tint ?: BlekStyle.color
     val bg = on ?: LocalCardColor.current
     // Mode gelap: badan hitam tak terlihat, jadi diganti badan terang. Badan yang sama warnanya dengan kartu → hitam/terang.
-    val plain = if (Tok.dark) BlekColor.Terang else BlekColor.Hitam
+    // Latar gelap (mode gelap, kartu hitam/jangkar): Blek polos pakai badan terang supaya tetap terlihat.
+    val darkBg = bg != null && bg.luminance() < 0.25f
+    val plain = if (Tok.dark || darkBg) BlekColor.Terang else BlekColor.Hitam
     val body = when {
         chosen == BlekColor.Hitam -> plain
         bg == chosen.color -> plain

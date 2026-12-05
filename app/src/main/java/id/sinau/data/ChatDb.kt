@@ -45,6 +45,7 @@ abstract class ChatDao {
     @Query("SELECT * FROM ChatThread ORDER BY updatedAt DESC") abstract suspend fun threadList(): List<ChatThread>
     @Query("SELECT * FROM ChatThread WHERE id = :id") abstract suspend fun thread(id: Long): ChatThread?
     @Query("SELECT * FROM ChatMessage WHERE threadId = :threadId ORDER BY id") abstract suspend fun messages(threadId: Long): List<ChatMessage>
+    @Query("SELECT * FROM ChatMessage WHERE text LIKE '%' || :q || '%' ORDER BY id DESC LIMIT 20") abstract suspend fun search(q: String): List<ChatMessage>
 
     @Insert abstract suspend fun insertThread(t: ChatThread): Long
     @Insert abstract suspend fun insertMessage(m: ChatMessage): Long

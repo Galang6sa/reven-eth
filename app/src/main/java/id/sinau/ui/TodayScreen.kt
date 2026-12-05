@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Notifications
@@ -178,6 +179,18 @@ fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
                 onRefresh = { vm.refresh(manual = true) }, onNotif = { nav.notifs() }, onSettings = { nav.settings() },
                 onAlarm = { nav.alarms() },
             )
+        }
+        // Pintu ke pencarian global.
+        item {
+            Row(
+                Modifier.fillMaxWidth().clip(CircleShape).background(Tok.Surface).clickable { nav.search() }
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Search, null, tint = Tok.Ink3, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Cari tugas, materi, catatan, chat…", style = MaterialTheme.typography.bodyLarge, color = Tok.Ink3)
+            }
         }
         item { SetupCard() }
         // Data pertama belum ada (baru login): kerangka berkilau, bukan layar kosong.
