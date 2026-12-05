@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,15 +23,23 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Rakit proyek (sekali saja, saat folder app belum ada)
+      - name: Siapkan git
+        run: |
+          git config user.name "sinau-bot"
+          git config user.email "sinau-bot@users.noreply.github.com"
+
+      - name: Rakit proyek (sekali saja)
         run: |
           if [ ! -f app/build.gradle.kts ]; then
             python3 build_project.py sinau.md
-            git config user.name "sinau-bot"
-            git config user.email "sinau-bot@users.noreply.github.com"
-            git add -A
-            git commit -m "Rakit proyek Sinau"
-            git push
+            git add -A && git commit -m "Rakit proyek Sinau" && git push
+          fi
+
+      - name: Terapkan update.md (kalau ada)
+        run: |
+          if [ -f update.md ]; then
+            python3 apply_update.py update.md
+            git add -A && git commit -m "Terapkan update" && git push
           fi
 
       - uses: gradle/actions/setup-gradle@v4
