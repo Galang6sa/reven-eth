@@ -53,6 +53,7 @@ sealed interface Route {
     data class Recorder(val courseId: Int?) : Route
     data object AiLog : Route
     data object Memory : Route
+    data object Owner : Route
 }
 
 class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
@@ -76,6 +77,7 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun recorder(courseId: Int?) = push(Route.Recorder(courseId))
     fun aiLog() = push(Route.AiLog)
     fun memory() = push(Route.Memory)
+    fun owner() = push(Route.Owner)
     /** Buka tab/tujuan lewat jalur deep link yang sama dengan notifikasi & widget ("tugas", "agenda", "materi", "home"). */
     fun open(target: String) { DeepLinks.target.value = target }
 }
@@ -94,7 +96,16 @@ object DeepLinks {
 
 @Composable
 fun SinauRoot() {
-    val app = LocalContext.current.container
+    val ctx = LocalContext.current
+    // Gerbang izin pemilik (hanya bila persetujuan online diaktifkan di sinau-online.properties).
+    val gate by id.sinau.system.Online.gate.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { if (id.sinau.system.Online.enabled) id.sinau.system.Online.refresh(ctx) }
+    val g = gate
+    if (g is id.sinau.system.Online.Gate.Locked) {
+        GateScreen(g)
+        return
+    }
+    val app = ctx.container
     var loggedIn by remember { mutableStateOf(app.cookies.hasSession()) }
     if (!loggedIn) {
         LoginScreen(onLoggedIn = { loggedIn = true })
@@ -126,6 +137,8 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(Unit) { vm.refreshIfStale() }
+    // Cek versi baru di GitHub Releases (paling sering 2× sehari).
+    LaunchedEffect(Unit) { id.sinau.system.Updates.check(ctx) }
     // Tur perkenalan bersama Blek: sekali setelah login (atau diputar ulang dari Pengaturan).
     LaunchedEffect(Unit) { Tour.checkFirst(ctx) }
     if (Tour.visible) TourDialog(onDone = { Tour.finish(ctx) })
@@ -165,6 +178,7 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
             }
             l == "cari" -> nav.search()
             l == "rekam" -> nav.recorder(null)
+            l == "pemilik" -> nav.owner()
             // Dari tombol "Presensi sekarang" di notifikasi: presensi_now:<courseId>:<key>
             l.startsWith("presensi_now:") -> {
                 stack.clear(); tab = Tab.Beranda
@@ -265,5 +279,6 @@ private fun BoxScope.ShellContent(
         is Route.Recorder -> key(top) { RecorderScreen(vm, nav, top.courseId) }
         Route.AiLog -> AiLogScreen(vm, nav)
         Route.Memory -> MemoryScreen(vm, nav)
+        Route.Owner -> OwnerScreen(vm, nav)
     }
 }

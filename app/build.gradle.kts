@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +7,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+// Persetujuan online (Supabase): isi sinau-online.properties di akar repo. Kosong = tanpa gerbang izin.
+val online = Properties().apply {
+    rootProject.file("sinau-online.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun quoted(v: String?): String = "\"" + (v ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     signingConfigs {
@@ -21,8 +29,13 @@ android {
         applicationId = "id.sinau"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.3"
+        versionCode = 14
+        versionName = "1.4"
+        buildConfigField("String", "SUPABASE_URL", quoted(online.getProperty("SUPABASE_URL")))
+        buildConfigField("String", "SUPABASE_KEY", quoted(online.getProperty("SUPABASE_ANON_KEY")))
+        // Nomor build GitHub Actions (build-N di Releases) untuk pemberitahuan update; 0 = build lokal.
+        buildConfigField("int", "BUILD_NUMBER", (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0).toString())
+        buildConfigField("String", "REPO", "\"Galang6sa/reven-eth\"")
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {
@@ -30,7 +43,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {

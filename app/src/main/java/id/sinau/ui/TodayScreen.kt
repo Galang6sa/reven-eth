@@ -47,6 +47,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import id.sinau.system.Updates
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.sinau.WIB
 import id.sinau.data.Exam
@@ -168,6 +169,8 @@ fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
     val s = remember(d, now, Tok.dark) { buildHome(d, now, vm.userName) }
     val newMateri = remember(materi) { latestMateri(materi, 3) }
 
+    val latestRel by Updates.latest.collectAsStateWithLifecycle()
+    val skippedRel by Updates.skipped.collectAsStateWithLifecycle()
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
@@ -180,6 +183,7 @@ fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
                 onAlarm = { nav.alarms() },
             )
         }
+        if (Updates.available(latestRel, skippedRel) != null) item { UpdateBanner() }
         // Pintu ke pencarian global.
         item {
             Row(
