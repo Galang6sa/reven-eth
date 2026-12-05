@@ -143,13 +143,31 @@ class LlmClient {
 
     private fun payload(cfg: AiConfig, messages: List<JsonObject>, tools: JsonArray?, maxTokens: Int?, stream: Boolean) = buildJsonObject {
         put("model", cfg.model.trim())
-        put("messages", JsonArray(messages))
+        put("messages", JsonArray(if (isGemini(cfg)) withSignatures(messages) else messages))
         if (tools != null) {
             put("tools", tools)
             put("tool_choice", "auto")
         }
         maxTokens?.let { put("max_tokens", it) }
         if (stream) put("stream", true)
+    }
+
+    private fun isGemini(cfg: AiConfig) = cfg.baseUrl.contains("generativelanguage.googleapis.com")
+
+    /**
+     * Gemini 3 menolak tool call di riwayat yang tidak membawa thought_signature. Riwayat yang tersimpan sebelum
+     * perbaikan ini tidak punya tanda tangan, jadi tool call pertama tiap pesan diberi penanda lewati resmi dari Google.
+     */
+    private fun withSignatures(messages: List<JsonObject>): List<JsonObject> = messages.map { m ->
+        val calls = m["tool_calls"] as? JsonArray
+        if ((m["role"] as? JsonPrimitive)?.contentOrNull != "assistant" || calls.isNullOrEmpty()) return@map m
+        val first = calls.first() as? JsonObject ?: return@map m
+        val sig = ((first["extra_content"] as? JsonObject)?.get("google") as? JsonObject)?.get("thought_signature")
+        if (sig != null) return@map m
+        val patched = JsonObject(first + ("extra_content" to buildJsonObject {
+            putJsonObject("google") { put("thought_signature", "skip_thought_signature_validator") }
+        }))
+        JsonObject(m + ("tool_calls" to JsonArray(listOf(patched) + calls.drop(1))))
     }
 
     private fun usageOf(o: JsonObject?): Int {
@@ -205,6 +223,9 @@ class LlmClient {
                 }
                 val content = StringBuilder()
                 val calls = sortedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>() // id, name, args
+                // Gemini 3: thought_signature ada di extra_content (per tool call atau di delta); WAJIB dikirim balik.
+                val callExtra = mutableMapOf<Int, JsonObject>()
+                var msgExtra: JsonObject? = null
                 var tokens = 0
                 while (true) {
                     ensureActive()
@@ -220,6 +241,7 @@ class LlmClient {
                     }
                     usageOf(obj).takeIf { it > 0 }?.let { tokens = it }
                     val delta = ((obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("delta") as? JsonObject ?: continue
+                    (delta["extra_content"] as? JsonObject)?.let { msgExtra = mergeExtra(msgExtra, it) }
                     val piece = contentText(delta["content"])
                     if (piece.isNotEmpty()) {
                         content.append(piece)
@@ -227,8 +249,14 @@ class LlmClient {
                     }
                     (delta["tool_calls"] as? JsonArray)?.forEachIndexed { pos, el ->
                         val tc = el as? JsonObject ?: return@forEachIndexed
-                        val idx = (tc["index"] as? JsonPrimitive)?.intOrNull ?: pos
+                        val fn0 = tc["function"] as? JsonObject
+                        // Gemini kadang tidak mengirim "index": potongan berisi id/nama baru = tool call baru.
+                        val starts = tc["id"] != null || fn0?.get("name") != null
+                        val idx = (tc["index"] as? JsonPrimitive)?.intOrNull
+                            ?: if (starts && calls.isNotEmpty() && calls[calls.lastKey()]?.second?.isNotEmpty() == true) calls.lastKey() + 1
+                            else if (calls.isEmpty()) pos else calls.lastKey()
                         val slot = calls.getOrPut(idx) { Triple(StringBuilder(), StringBuilder(), StringBuilder()) }
+                        (tc["extra_content"] as? JsonObject)?.let { callExtra[idx] = mergeExtra(callExtra[idx], it) }
                         (tc["id"] as? JsonPrimitive)?.contentOrNull?.let { if (slot.first.isEmpty()) slot.first.append(it) }
                         val fn = tc["function"] as? JsonObject
                         (fn?.get("name") as? JsonPrimitive)?.contentOrNull?.let { if (slot.second.isEmpty()) slot.second.append(it) }
@@ -242,12 +270,16 @@ class LlmClient {
                 AiUsage.record(tokens)
                 buildJsonObject {
                     put("role", "assistant")
-                    if (content.isNotEmpty() || calls.isEmpty()) put("content", content.toString()) else put("content", JsonNull)
+                    if (content.isNotEmpty() || calls.isEmpty()) put("content", content.toString())
+                    // Tanda tangan di tingkat pesan dipakai untuk tool call pertama bila tool call tidak membawanya sendiri.
+                    if (calls.isNotEmpty() && callExtra.isEmpty() && msgExtra != null) callExtra[calls.firstKey()] = msgExtra!!
+                    else if (content.isNotEmpty()) msgExtra?.let { put("extra_content", it) }
                     if (calls.isNotEmpty()) putJsonArray("tool_calls") {
                         calls.forEach { (idx, c) ->
                             addJsonObject {
                                 put("id", c.first.toString().ifEmpty { "call_${idx}_${System.nanoTime() % 100000}" })
                                 put("type", "function")
+                                callExtra[idx]?.let { put("extra_content", it) }
                                 putJsonObject("function") {
                                     put("name", c.second.toString())
                                     put("arguments", c.third.toString().ifBlank { "{}" })
@@ -480,4 +512,11 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
             while (history.isNotEmpty() && role(history[0]) != "user") history.removeAt(0)
         }
     }
+}
+
+/** Gabung dua objek extra_content (isi "google" digabung, nilai baru menang). */
+private fun mergeExtra(old: JsonObject?, new: JsonObject): JsonObject {
+    if (old == null) return new
+    val g = (old["google"] as? JsonObject).orEmpty() + (new["google"] as? JsonObject).orEmpty()
+    return JsonObject(old + new + ("google" to JsonObject(g)))
 }
