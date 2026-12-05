@@ -23,7 +23,6 @@ import java.util.concurrent.TimeUnit
 class AuthExpired : Exception("Sesi ETHOL habis")
 class HttpError(val code: Int) : Exception("HTTP $code")
 
-// ---- DTO (semua field punya default supaya tahan perubahan kecil di API) ----
 @Serializable data class UserDto(val nomor: Int = 0, val nipnrp: String = "", val nama: String = "")
 @Serializable data class ConfigDto(
     @SerialName("tahun_aktif") val tahun: Int = 0,
@@ -74,6 +73,10 @@ class HttpError(val code: Int) : Exception("HTTP $code")
 @Serializable data class SesiDto(val key: String? = null, val open: JsonPrimitive? = null) {
     val isOpen: Boolean get() = open?.booleanOrNull ?: (open?.intOrNull == 1)
 }
+@Serializable data class SesiDosenDto(val key: String = "", val waktu: String = "")
+@Serializable data class RiwayatDto(val key: String = "", val tanggal: String = "")
+@Serializable data class DosenEmailDto(val nama: String = "", val email: String? = null)
+@Serializable data class ConferenceDto(val url: String? = null)
 @Serializable data class JumlahDto(val jumlah: Int = 0)
 @Serializable data class NotifDto(
     val idNotifikasi: String,
@@ -105,7 +108,6 @@ class EtholApi(context: Context, cookies: CookieStore) {
         }
         .build()
 
-    // Cache HTTP: OkHttp otomatis kirim If-None-Match (ETag); server balas 304 kalau data sama.
     private val client = bare.newBuilder()
         .cache(Cache(File(context.cacheDir, "http"), 10L * 1024 * 1024))
         .build()
@@ -123,7 +125,6 @@ class EtholApi(context: Context, cookies: CookieStore) {
         }
     }
 
-    /** Kalau 401/403: refresh token sekali, lalu ulangi. */
     private fun call(req: Request): String {
         for (attempt in 0..1) {
             client.newCall(req).execute().use { r ->
@@ -163,6 +164,15 @@ class EtholApi(context: Context, cookies: CookieStore) {
         get("/ujian/daftar-ujian", "tahun" to tahun, "semester" to semester, "jenis" to jenis)
     suspend fun aktifKuliah(kuliah: Int, schema: Int): List<SesiDto> =
         get("/presensi/aktif-kuliah", "kuliah" to kuliah, "jenis_schema" to schema)
+    suspend fun sesiDosen(tahun: Int, semester: Int, kuliah: Int, dosen: Int?): List<SesiDosenDto> =
+        get(
+            "/presensi/get-tanggal-presensi-dosen-per-semester",
+            "tahun" to tahun, "semester" to semester, "kuliah" to kuliah, "dosen" to dosen,
+        )
+    suspend fun riwayat(kuliah: Int, schema: Int, nomor: Int): List<RiwayatDto> =
+        get("/presensi/riwayat", "kuliah" to kuliah, "jenis_schema" to schema, "nomor" to nomor)
+    suspend fun dosenEmail(nomor: Int): List<DosenEmailDto> = get("/pegawai/dosenemailpens", "nomor" to nomor)
+    suspend fun conference(dosen: Int): ConferenceDto = get("/conference-lainnya", "dosen" to dosen)
     suspend fun belumBaca(): JumlahDto = get("/notifikasi/mahasiswa-belum-baca")
     suspend fun notifikasi(): List<NotifDto> = get("/notifikasi/mahasiswa", "filterNotif" to "SEMUA")
 }

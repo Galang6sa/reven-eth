@@ -21,12 +21,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -35,146 +38,43 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
-import id.sinau.WIB
-import id.sinau.container
-import id.sinau.data.*
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
+import id.sinau.data.Course
+import id.sinau.data.Exam
+import id.sinau.data.Task
+import java.time.DayOfWeek
 import java.time.Duration
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
-import java.util.Locale
+import java.time.temporal.TemporalAdjusters
 
-private val hm = DateTimeFormatter.ofPattern("HH.mm")
-private val idLocale: Locale = Locale.forLanguageTag("id-ID")
-
-data class ClassItem(val course: Course, val slot: Slot, val start: ZonedDateTime, val end: ZonedDateTime)
-data class TaskItem(val task: Task, val course: Course?)
-data class ExamItem(val exam: Exam, val course: Course?)
-
-data class TodayState(
-    val now: ZonedDateTime = ZonedDateTime.now(WIB),
-    val brief: AnnotatedString = AnnotatedString(""),
-    val next: ClassItem? = null,
-    val ongoing: Boolean = false,
-    val pending: List<TaskItem> = emptyList(),
-    val exams: List<ExamItem> = emptyList(),
-    val lastSync: Long = 0L,
+private data class TaskItem(val task: Task, val course: Course?)
+private data class ExamItem(val exam: Exam, val course: Course?)
+private data class TodayState(
+    val brief: AnnotatedString,
+    val next: ClassItem?,
+    val ongoing: Boolean,
+    val pending: List<TaskItem>,
+    val exams: List<ExamItem>,
+    val attendance: Attendance,
+    val week: List<Float>,
+    val todayIndex: Int,
 )
 
-class TodayViewModel(private val repo: Repository) : ViewModel() {
-    private val clock = MutableStateFlow(ZonedDateTime.now(WIB))
-    val syncing = MutableStateFlow(false)
-    val message = MutableStateFlow<String?>(null)
-    val expired = MutableStateFlow(false)
+private val weekLabels = listOf("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
 
-    val state: StateFlow<TodayState> =
-        combine(repo.courses, repo.slots, repo.tasks, repo.exams, clock) { c, s, t, e, now ->
-            buildToday(c, s, t, e, now, repo.userName, repo.lastSync)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TodayState())
-
-    init {
-        viewModelScope.launch {
-            while (true) { delay(60_000); clock.value = ZonedDateTime.now(WIB) }
-        }
-    }
-
-    /** Hemat server: sinkron penuh paling sering tiap 10 menit (kecuali ditekan manual). */
-    fun refreshIfStale() {
-        if (System.currentTimeMillis() - repo.lastSync > 10 * 60_000) refresh()
-    }
-
-    fun refresh() {
-        if (syncing.value) return
-        viewModelScope.launch {
-            syncing.value = true
-            message.value = null
-            try {
-                repo.syncAll()
-            } catch (e: AuthExpired) {
-                expired.value = true
-            } catch (e: Exception) {
-                message.value = "Gagal sinkron. Menampilkan data terakhir."
-            } finally {
-                syncing.value = false
-                clock.value = ZonedDateTime.now(WIB)
-            }
-        }
-    }
-}
-
-// ---------- logika layar (murni, gampang dites) ----------
-
-private fun classesOn(date: LocalDate, slots: List<Slot>, byId: Map<Int, Course>): List<ClassItem> =
-    slots.filter { it.day == date.dayOfWeek.value }.mapNotNull { s ->
-        val c = byId[s.courseId] ?: return@mapNotNull null
-        val st = runCatching { LocalTime.parse(s.start) }.getOrNull() ?: return@mapNotNull null
-        val en = runCatching { LocalTime.parse(s.end) }.getOrNull() ?: st.plusMinutes(100)
-        ClassItem(c, s, date.atTime(st).atZone(WIB), date.atTime(en).atZone(WIB))
-    }.sortedBy { it.start }
-
-private fun nextClass(slots: List<Slot>, byId: Map<Int, Course>, now: ZonedDateTime): Pair<ClassItem?, Boolean> {
-    for (d in 0L..7L) {
-        val hit = classesOn(now.toLocalDate().plusDays(d), slots, byId).firstOrNull { it.end.isAfter(now) } ?: continue
-        return hit to !hit.start.isAfter(now)
-    }
-    return null to false
-}
-
-private fun countdown(from: ZonedDateTime, to: ZonedDateTime): String {
-    val m = Duration.between(from, to).toMinutes()
-    return when {
-        m < 1 -> "sekarang"
-        m < 60 -> "$m mnt lagi"
-        m < 1440 -> "${m / 60} jam ${m % 60} mnt lagi"
-        else -> "${m / 1440} hari lagi"
-    }
-}
-
-private fun whenText(t: ZonedDateTime, now: ZonedDateTime): String {
-    val day = when (ChronoUnit.DAYS.between(now.toLocalDate(), t.toLocalDate())) {
-        0L -> "hari ini"
-        1L -> "besok"
-        in 2L..6L -> t.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, idLocale)
-        else -> t.format(DateTimeFormatter.ofPattern("d MMM", idLocale))
-    }
-    return "$day ${t.format(hm)}"
-}
-
-private fun dayLabel(t: ZonedDateTime, now: ZonedDateTime): String =
-    when (ChronoUnit.DAYS.between(now.toLocalDate(), t.toLocalDate())) {
-        0L -> "Hari ini"
-        1L -> "Besok"
-        else -> t.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, idLocale)
-    }
-
-private fun at(ms: Long) = Instant.ofEpochMilli(ms).atZone(WIB)
-
-private fun buildToday(
-    courses: List<Course>, slots: List<Slot>, tasks: List<Task>, exams: List<Exam>,
-    now: ZonedDateTime, name: String, lastSync: Long,
-): TodayState {
-    val byId = courses.associateBy { it.id }
+private fun buildToday(d: AppData, now: ZonedDateTime, name: String): TodayState {
     val nowMs = now.toInstant().toEpochMilli()
-    val (next, ongoing) = nextClass(slots, byId, now)
-    val leftToday = classesOn(now.toLocalDate(), slots, byId).count { it.end.isAfter(now) }
-    val pending = tasks.filter { it.submittedAt == null && (it.deadline ?: 0L) > nowMs }
-        .sortedBy { it.deadline }.map { TaskItem(it, byId[it.courseId]) }
-    val upcoming = exams.filter { (it.end ?: it.start ?: 0L) > nowMs }
-        .sortedBy { it.start }.take(6).map { ExamItem(it, byId[it.courseId]) }
+    val (next, ongoing) = nextClass(d.slots, d.byId, now)
+    val leftToday = classesOn(now.toLocalDate(), d.slots, d.byId).count { it.end.isAfter(now) }
+    val pending = d.tasks.filter { it.submittedAt == null && (it.deadline ?: 0L) > nowMs }
+        .sortedBy { it.deadline }.map { TaskItem(it, d.byId[it.courseId]) }
+    val exams = d.exams.filter { (it.end ?: it.start ?: 0L) > nowMs }
+        .sortedBy { it.start }.take(6).map { ExamItem(it, d.byId[it.courseId]) }
+    val monday = now.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    val week = (0..6).map { loadOn(monday.plusDays(it.toLong()), d).toFloat() }
 
-    // Gaya referensi "Today": kalimat abu-abu, kata kunci putih.
-    val strong = SpanStyle(color = Color.White)
+    val strong = SpanStyle(color = Tok.Ink)
     val brief = buildAnnotatedString {
         append("Hai, ")
         withStyle(strong) { append(name.substringBefore(' ').ifBlank { "kamu" }) }
@@ -202,9 +102,9 @@ private fun buildToday(
         } else {
             append("${pending.size} tugas belum dikumpulkan, terdekat ")
             withStyle(strong) { append(first.task.title) }
-            append(" (${first.course?.nama ?: "-"}) ${whenText(at(first.task.deadline!!), now)}. ")
+            append(" ${whenText(at(first.task.deadline!!), now)}. ")
         }
-        upcoming.firstOrNull()?.let { e ->
+        exams.firstOrNull()?.let { e ->
             val s = e.exam.start
             if (s != null && s - nowMs < 7L * 24 * 3_600_000) {
                 append(if (e.exam.jenis == 2) "UAS berikutnya " else "UTS berikutnya ")
@@ -213,49 +113,44 @@ private fun buildToday(
             }
         }
     }
-    return TodayState(now, brief, next, ongoing, pending, upcoming, lastSync)
+    return TodayState(brief, next, ongoing, pending, exams, attendanceOf(d.sessions), week, now.dayOfWeek.value - 1)
 }
 
-// ---------- UI ----------
-
 @Composable
-fun TodayScreen(onSessionExpired: () -> Unit) {
-    val ctx = LocalContext.current
-    val vm: TodayViewModel = viewModel { TodayViewModel(ctx.container.repo) }
-    val s by vm.state.collectAsStateWithLifecycle()
+fun TodayScreen(vm: AppViewModel) {
+    val d by vm.data.collectAsStateWithLifecycle()
+    val now by vm.now.collectAsStateWithLifecycle()
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
-    val expired by vm.expired.collectAsStateWithLifecycle()
-
-    LaunchedEffect(Unit) { vm.refreshIfStale() }
-    LaunchedEffect(expired) {
-        if (expired) { vm.expired.value = false; onSessionExpired() }
-    }
+    val lastSync by vm.lastSync.collectAsStateWithLifecycle()
+    val s = remember(d, now) { buildToday(d, now, vm.userName) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(Tok.Paper).statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item { Header(s, syncing, vm::refresh) }
-        message?.let { m -> item { Tag(m, Tok.CardMuted, Tok.Ink2) } }
+        item { Header(now, syncing, lastSync) { vm.refresh() } }
+        message?.let { m -> item { Tag(m, Tok.Blush, Tok.Ink) } }
         item { SetupCard() }
         item { BriefCard(s.brief) }
-        s.next?.let { n -> item { NextClassCard(n, s.ongoing, s.now) } }
+        s.next?.let { n -> item { NextClassCard(n, s.ongoing, now) } }
+        item { StatsRow(s, now) }
+        item { WeekLoadCard(s) }
         item { SectionTitle("Belum dikumpulkan", s.pending.size.takeIf { it > 0 }?.toString()) }
         item {
             if (s.pending.isEmpty()) EmptyNote("Tidak ada tugas yang menunggu.")
-            else TaskStack(s.pending, s.now)
+            else TaskStack(s.pending, now)
         }
         if (s.exams.isNotEmpty()) {
             item { SectionTitle("Ujian terdekat") }
-            items(s.exams, key = { it.exam.id }) { ExamRow(it, s.now) }
+            items(s.exams, key = { it.exam.id }) { ExamRow(it, now) }
         }
     }
 }
 
 @Composable
-private fun Header(s: TodayState, syncing: Boolean, onRefresh: () -> Unit) {
+private fun Header(now: ZonedDateTime, syncing: Boolean, lastSync: Long, onRefresh: () -> Unit) {
     Column(Modifier.padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Text("Hari ini", style = MaterialTheme.typography.displayLarge, modifier = Modifier.weight(1f))
@@ -263,19 +158,16 @@ private fun Header(s: TodayState, syncing: Boolean, onRefresh: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).clip(CircleShape).background(Tok.Alert))
                     Spacer(Modifier.width(6.dp))
-                    Text(s.now.format(DateTimeFormatter.ofPattern("d MMM", idLocale)), style = MaterialTheme.typography.titleMedium)
+                    Text(dateLabel(now.toLocalDate()), style = MaterialTheme.typography.titleMedium)
                 }
-                Text(
-                    s.now.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, idLocale),
-                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3,
-                )
+                Text(dayName(now.toLocalDate()), style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             val label = when {
                 syncing -> "Menyinkronkan…"
-                s.lastSync == 0L -> "Belum disinkron"
-                else -> "Disinkron ${minutesAgo(s.lastSync, s.now)}"
+                lastSync == 0L -> "Belum disinkron"
+                else -> "Disinkron ${agoText(lastSync, now)}"
             }
             Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
             if (syncing) {
@@ -290,22 +182,12 @@ private fun Header(s: TodayState, syncing: Boolean, onRefresh: () -> Unit) {
     }
 }
 
-private fun minutesAgo(ms: Long, now: ZonedDateTime): String {
-    val m = Duration.between(Instant.ofEpochMilli(ms), now.toInstant()).toMinutes()
-    return when {
-        m < 1 -> "barusan"
-        m < 60 -> "$m mnt lalu"
-        m < 1440 -> "${m / 60} jam lalu"
-        else -> "${m / 1440} hari lalu"
-    }
-}
-
 @Composable
 private fun BriefCard(text: AnnotatedString) {
-    FlatCard(color = Tok.Ink, padding = PaddingValues(22.dp)) {
-        Text(text, style = MaterialTheme.typography.headlineSmall, color = Tok.Ink3)
+    FlatCard(color = Tok.Lilac, padding = PaddingValues(22.dp)) {
+        Text(text, style = MaterialTheme.typography.headlineSmall, color = Tok.Ink2)
         Spacer(Modifier.height(14.dp))
-        Text("Dirangkum dari jadwal, tugas & ujian ETHOL", style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
+        Text("Dirangkum dari jadwal, tugas & ujian ETHOL", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
     }
 }
 
@@ -313,31 +195,77 @@ private fun BriefCard(text: AnnotatedString) {
 private fun NextClassCard(n: ClassItem, ongoing: Boolean, now: ZonedDateTime) {
     val ctx = LocalContext.current
     val cc = courseColor(n.course.colorIndex)
-    FlatCard(color = cc.vivid, onClick = { openUrl(ctx, "https://ethol.pens.ac.id/mahasiswa/matakuliah/${n.course.id}") }) {
+    FlatCard(color = cc.soft, onClick = { openUrl(ctx, "https://ethol.pens.ac.id/mahasiswa/matakuliah/${n.course.id}") }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Tag(if (ongoing) "Sedang berlangsung" else "Kuliah berikutnya", Tok.Ink, Color.White)
+            Tag(if (ongoing) "Sedang berlangsung" else "Kuliah berikutnya", cc.deep, Tok.Ink)
             Spacer(Modifier.weight(1f))
             Text(
                 if (ongoing) "selesai ${countdown(now, n.end)}" else countdown(now, n.start),
-                style = MaterialTheme.typography.labelLarge, color = Tok.Ink,
+                style = MaterialTheme.typography.labelLarge, color = cc.ink,
             )
         }
         Spacer(Modifier.height(14.dp))
-        Text(n.course.nama, style = MaterialTheme.typography.titleLarge, color = Tok.Ink)
+        Text(n.course.nama, style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(2.dp))
         Text(
             "${dayLabel(n.start, now)} · ${n.start.format(hm)}–${n.end.format(hm)}",
-            style = MaterialTheme.typography.bodyLarge, color = Tok.Ink,
+            style = MaterialTheme.typography.bodyLarge, color = cc.ink,
         )
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            n.slot.room?.let { Tag(it, cc.soft, cc.ink) }
-            Tag(n.course.dosen, cc.soft, cc.ink, Modifier.weight(1f, fill = false))
+            n.slot.room?.let { Tag(it, Tok.Card, cc.ink) }
+            Tag(n.course.dosen, Tok.Card, cc.ink, Modifier.weight(1f, fill = false))
         }
     }
 }
 
-/** Kartu tugas bertumpuk ala referensi pet care; pemisahnya warna, bukan bayangan. */
+@Composable
+private fun StatsRow(s: TodayState, now: ZonedDateTime) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlatCard(Modifier.weight(1f).fillMaxHeight(), color = Tok.Mint) {
+            Text("Kehadiran", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(10.dp))
+            val pct = s.attendance.pct
+            RingChart((pct ?: 0) / 100f, Tok.MintDeep, Tok.Card, diameter = 84.dp, stroke = 10.dp) {
+                Text(pct?.let { "$it%" } ?: "–", style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (s.attendance.total == 0) "Belum ada data" else "${s.attendance.attended}/${s.attendance.total} sesi",
+                style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+            )
+        }
+        FlatCard(Modifier.weight(1f).fillMaxHeight(), color = Tok.Butter) {
+            Text("Tugas aktif", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(10.dp))
+            Text("${s.pending.size}", style = MaterialTheme.typography.displayLarge)
+            Spacer(Modifier.weight(1f))
+            Text(
+                s.pending.firstOrNull()?.let { "Terdekat ${whenText(at(it.task.deadline!!), now)}" } ?: "Semua beres",
+                style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WeekLoadCard(s: TodayState) {
+    FlatCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Beban minggu ini", style = MaterialTheme.typography.titleMedium)
+                Text("kuliah + deadline + ujian per hari", style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
+            }
+            Tag("total ${s.week.sum().toInt()}", Tok.Lilac, Tok.Ink)
+        }
+        Spacer(Modifier.height(14.dp))
+        BarChart(
+            values = s.week, labels = weekLabels, fill = Tok.SkyDeep,
+            highlight = s.todayIndex, highlightFill = Tok.LilacDeep, height = 110.dp,
+        )
+    }
+}
+
 @Composable
 private fun TaskStack(list: List<TaskItem>, now: ZonedDateTime) {
     val ctx = LocalContext.current
@@ -360,7 +288,7 @@ private fun TaskStack(list: List<TaskItem>, now: ZonedDateTime) {
                         Spacer(Modifier.height(2.dp))
                         Text(
                             item.task.title, style = MaterialTheme.typography.titleMedium,
-                            color = Tok.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -390,15 +318,12 @@ private fun ExamRow(e: ExamItem, now: ZonedDateTime) {
     FlatCard(padding = PaddingValues(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(
-                Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(cc.vivid),
+                Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(cc.deep),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(start?.dayOfMonth?.toString() ?: "–", style = MaterialTheme.typography.titleLarge, color = Tok.Ink)
-                Text(
-                    start?.dayOfWeek?.getDisplayName(java.time.format.TextStyle.SHORT, idLocale).orEmpty(),
-                    style = MaterialTheme.typography.labelMedium, color = Tok.Ink,
-                )
+                Text(start?.dayOfMonth?.toString() ?: "–", style = MaterialTheme.typography.titleLarge)
+                Text(start?.let { dayName(it.toLocalDate(), short = true) }.orEmpty(), style = MaterialTheme.typography.labelMedium)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -420,20 +345,12 @@ private fun ExamRow(e: ExamItem, now: ZonedDateTime) {
     }
 }
 
-@Composable
-private fun EmptyNote(text: String) {
-    FlatCard(color = Tok.CardMuted) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
-    }
-}
-
 private fun notifGranted(ctx: Context) = Build.VERSION.SDK_INT < 33 ||
     ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 private fun batteryIgnored(ctx: Context) =
     ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
 
-/** Khusus ColorOS: minta izin tepat saat dibutuhkan, lalu hilang sendiri. */
 @Composable
 private fun SetupCard() {
     val ctx = LocalContext.current
@@ -447,13 +364,10 @@ private fun SetupCard() {
     }
     if (notifOk && batteryOk) return
 
-    FlatCard(color = Tok.Paper, outlined = true) {
+    FlatCard(color = Tok.Peach) {
         Text("Biar notifikasi tidak telat", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
-        Text(
-            "ColorOS sering menghentikan app di latar. Izinkan ini:",
-            style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
-        )
+        Text("ColorOS sering menghentikan app di latar. Izinkan ini:", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!notifOk) PillButton("Notifikasi", icon = Icons.Outlined.Notifications, onClick = {
@@ -469,8 +383,8 @@ private fun SetupCard() {
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "Lalu di Setelan → Baterai → pengaturan per aplikasi → Sinau: izinkan aktivitas latar belakang & mulai otomatis. Nama menu bisa sedikit beda.",
-            style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
+            "Lalu di Setelan → Baterai → pengaturan per aplikasi → Sinau: izinkan aktivitas latar belakang & mulai otomatis.",
+            style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
         )
     }
 }

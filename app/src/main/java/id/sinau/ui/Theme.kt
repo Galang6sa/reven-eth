@@ -15,33 +15,42 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.sinau.R
 
+/** Token warna pastel. Tanpa bayangan: hierarki dari beda warna, bukan elevasi. */
 object Tok {
-    val Paper = Color(0xFFF5F1EA)
+    val Paper = Color(0xFFF3EEE6)      // krem pastel (latar)
     val Card = Color(0xFFFFFFFF)
-    val CardMuted = Color(0xFFEDE8DF)
-    val Ink = Color(0xFF121212)
-    val Ink2 = Color(0xFF6B6760)
-    val Ink3 = Color(0xFF8E8A84)
-    val Line = Color(0xFFE2DCD2)
-    val Accent = Color(0xFFFFCF33)
-    val Alert = Color(0xFFFF3B30)
-    val NavIdle = Color(0xFFB9B4AC)
+    val CardMuted = Color(0xFFEAE3D9)  // track grafik, chip netral
+    val Ink = Color(0xFF231F2B)
+    val Ink2 = Color(0xFF57516A)
+    val Ink3 = Color(0xFF7A7387)
+    val Line = Color(0xFFE2DACE)
+
+    val Lilac = Color(0xFFE3DAFF);  val LilacDeep = Color(0xFFC4B3FF)
+    val Butter = Color(0xFFFFEDB0); val ButterDeep = Color(0xFFFFD86B)
+    val Mint = Color(0xFFCFF2E0);   val MintDeep = Color(0xFF8FDDB6)
+    val Blush = Color(0xFFFFD9E6);  val BlushDeep = Color(0xFFFFA9C6)
+    val Sky = Color(0xFFD6E9FF);    val SkyDeep = Color(0xFF9FCBFF)
+    val Peach = Color(0xFFFFDCC7);  val PeachDeep = Color(0xFFFFB98F)
+
+    val Alert = Color(0xFFFF6B6B)
+    val NavBg = Color(0xFFD9CCFF)
+    val NavIdle = Color(0xFF6E6488)
 }
 
-/** Satu MK = satu warna di semua layar. vivid: blok besar, soft: kartu, ink: teks di atasnya. */
-data class CourseColor(val vivid: Color, val soft: Color, val ink: Color)
+/** Satu MK = satu keluarga warna di semua layar. soft: kartu, deep: grafik & blok, ink: teks aksen. */
+data class CourseColor(val soft: Color, val deep: Color, val ink: Color)
 
 val CoursePalette = listOf(
-    CourseColor(Color(0xFFF45B4E), Color(0xFFFFDAD5), Color(0xFF5C1A14)), // coral
-    CourseColor(Color(0xFFFFCF33), Color(0xFFFFF0BF), Color(0xFF4D3A00)), // kuning
-    CourseColor(Color(0xFF3D7BF2), Color(0xFFD7E5FF), Color(0xFF0F2A66)), // biru
-    CourseColor(Color(0xFF3FC271), Color(0xFFD3F4DF), Color(0xFF0E4A26)), // hijau
-    CourseColor(Color(0xFFB98AF0), Color(0xFFECDFFD), Color(0xFF3A1F66)), // lilac
-    CourseColor(Color(0xFFFF9B26), Color(0xFFFFE3C2), Color(0xFF5A2F00)), // jeruk
-    CourseColor(Color(0xFFFF6FBF), Color(0xFFFFD8EE), Color(0xFF5E0F3D)), // pink
-    CourseColor(Color(0xFF3CC8E6), Color(0xFFD0F3FB), Color(0xFF0B4552)), // aqua
-    CourseColor(Color(0xFFA8D83A), Color(0xFFEEF8CF), Color(0xFF3A4A05)), // lime
-    CourseColor(Color(0xFFD9B88F), Color(0xFFF3E7D6), Color(0xFF4A3520)), // pasir
+    CourseColor(Color(0xFFFFD9D3), Color(0xFFFFB1A6), Color(0xFF7A2E25)), // coral
+    CourseColor(Color(0xFFFFEDB0), Color(0xFFFFD86B), Color(0xFF6B5200)), // butter
+    CourseColor(Color(0xFFD6E9FF), Color(0xFF9FCBFF), Color(0xFF1F4A80)), // sky
+    CourseColor(Color(0xFFCFF2E0), Color(0xFF8FDDB6), Color(0xFF1D5C3E)), // mint
+    CourseColor(Color(0xFFE3DAFF), Color(0xFFC4B3FF), Color(0xFF45328C)), // lilac
+    CourseColor(Color(0xFFFFDCC7), Color(0xFFFFB98F), Color(0xFF7A3E12)), // peach
+    CourseColor(Color(0xFFFFD9E6), Color(0xFFFFA9C6), Color(0xFF7D2448)), // blush
+    CourseColor(Color(0xFFCDF3F3), Color(0xFF8EE0E2), Color(0xFF155A5C)), // aqua
+    CourseColor(Color(0xFFE6F5C4), Color(0xFFC6E98A), Color(0xFF45560F)), // lime
+    CourseColor(Color(0xFFF1E4D3), Color(0xFFE0C7A5), Color(0xFF5A4127)), // pasir
 )
 
 fun courseColor(index: Int) = CoursePalette[index.mod(CoursePalette.size)]
@@ -77,7 +86,7 @@ fun SinauTheme(content: @Composable () -> Unit) {
             background = Tok.Paper, onBackground = Tok.Ink,
             surface = Tok.Paper, onSurface = Tok.Ink,
             surfaceVariant = Tok.CardMuted, onSurfaceVariant = Tok.Ink2,
-            surfaceTint = Color.Transparent, // matikan overlay "elevasi" Material 3
+            surfaceTint = Color.Transparent,
             outline = Tok.Line, outlineVariant = Tok.Line,
             error = Tok.Alert,
             surfaceContainerLowest = Tok.Card, surfaceContainerLow = Tok.Card, surfaceContainer = Tok.Card,
