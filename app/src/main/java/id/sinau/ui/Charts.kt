@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.YearMonth
 
+/** Bar dengan track membulat (gaya "Macronutrients"); warna per-bar opsional untuk tingkat beban. */
 @Composable
 fun BarChart(
     values: List<Float>,
@@ -32,26 +33,33 @@ fun BarChart(
     fill: Color,
     modifier: Modifier = Modifier,
     highlight: Int? = null,
-    highlightFill: Color = Tok.Blue,
+    highlightFill: Color = Tok.Ink,
     track: Color = Tok.CardMuted,
-    height: Dp = 110.dp,
+    height: Dp = 120.dp,
     maxValue: Float? = null,
     valueText: (Float) -> String = { if (it == 0f) "" else it.toInt().toString() },
+    colors: List<Color>? = null,
 ) {
     val max = (maxValue ?: values.maxOrNull() ?: 0f).coerceAtLeast(1f)
+    val shape = RoundedCornerShape(16.dp)
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         values.forEachIndexed { i, v ->
             val hi = i == highlight
+            val barColor = colors?.getOrNull(i) ?: if (hi) highlightFill else fill
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(valueText(v), style = MaterialTheme.typography.labelMedium, color = if (hi) Tok.Ink else Tok.Ink3)
+                Text(
+                    valueText(v), style = MaterialTheme.typography.labelMedium,
+                    color = if (hi) Tok.Ink else Tok.Ink3, fontWeight = if (hi) FontWeight.Bold else null,
+                )
                 Spacer(Modifier.height(4.dp))
                 Box(
-                    Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(10.dp)).background(track),
+                    Modifier.fillMaxWidth().height(height).clip(shape).background(track),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     if (v > 0f) Box(
-                        Modifier.fillMaxWidth().fillMaxHeight((v / max).coerceIn(0.06f, 1f))
-                            .clip(RoundedCornerShape(10.dp)).background(if (hi) highlightFill else fill)
+                        Modifier.fillMaxWidth().fillMaxHeight((v / max).coerceIn(0.08f, 1f))
+                            .clip(shape).background(barColor)
+                            .then(if (hi && colors != null) Modifier.border(2.dp, Tok.Ink, shape) else Modifier)
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -87,20 +95,49 @@ fun RingChart(
 }
 
 @Composable
-fun HBar(fraction: Float, fill: Color, track: Color, modifier: Modifier = Modifier, height: Dp = 8.dp) {
+fun HBar(fraction: Float, fill: Color, track: Color, modifier: Modifier = Modifier, height: Dp = 12.dp) {
     Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(track)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).clip(CircleShape).background(fill))
     }
 }
 
-fun loadColor(n: Int): Color = when {
-    n <= 0 -> Tok.CardMuted
-    n <= 2 -> Tok.BlueSoft
-    n <= 4 -> Tok.BlueMid
-    else -> Tok.Blue
+/** Progres bersegmen (Goal-Gradient): tiap segmen = satu tugas. */
+@Composable
+fun ProgressSegments(done: Int, total: Int, fill: Color, track: Color, modifier: Modifier = Modifier, height: Dp = 10.dp) {
+    if (total <= 0 || total > 10) {
+        HBar(if (total <= 0) 0f else done.toFloat() / total, fill, track, modifier, height)
+        return
+    }
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        repeat(total) { i ->
+            Box(Modifier.weight(1f).height(height).clip(CircleShape).background(if (i < done) fill else track))
+        }
+    }
 }
 
-/** Heatmap satu skala biru (padat = biru tua) + titik pink untuk hari dengan deadline/ujian. */
+/** Skala beban yang sama di seluruh app: sepi → ringan (hijau) → sedang (biru) → padat (pink). */
+fun loadColor(n: Int): Color = when {
+    n <= 0 -> Tok.CardMuted
+    n <= 2 -> Tok.Green
+    n <= 4 -> Tok.Blue
+    else -> Tok.Pink
+}
+
+@Composable
+fun LoadLegend(extra: (@Composable () -> Unit)? = null) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        listOf("Sepi" to 0, "Ringan" to 1, "Sedang" to 3, "Padat" to 5).forEach { (label, n) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(loadColor(n)))
+                Spacer(Modifier.width(4.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
+            }
+        }
+        extra?.invoke()
+    }
+}
+
+/** Heatmap bulanan (ref "Activity"); titik hitam = ada deadline/ujian. */
 @Composable
 fun HeatmapCalendar(
     month: YearMonth,
@@ -127,20 +164,18 @@ fun HeatmapCalendar(
                     val day = week.getOrNull(i)
                     Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.Center) {
                         if (day != null) {
-                            val n = load[day] ?: 0
                             Box(
-                                Modifier.fillMaxSize().clip(CircleShape).background(loadColor(n))
+                                Modifier.fillMaxSize().clip(CircleShape).background(loadColor(load[day] ?: 0))
                                     .then(if (day == selected) Modifier.border(2.dp, Tok.Ink, CircleShape) else Modifier)
                                     .clickable { onSelect(day) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
-                                        "${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge,
-                                        color = if (n >= 5) Color.White else Tok.Ink,
+                                        "${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = Tok.Ink,
                                         fontWeight = if (day == today) FontWeight.Bold else FontWeight.Normal,
                                     )
-                                    if (day in marks) Box(Modifier.size(5.dp).clip(CircleShape).background(Tok.Pink))
+                                    if (day in marks) Box(Modifier.size(5.dp).clip(CircleShape).background(Tok.Ink))
                                 }
                             }
                         }
@@ -148,17 +183,10 @@ fun HeatmapCalendar(
                 }
             }
         }
-        Spacer(Modifier.height(2.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("Sepi" to 0, "Ringan" to 1, "Sedang" to 3, "Padat" to 5).forEach { (label, n) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(loadColor(n)))
-                    Spacer(Modifier.width(4.dp))
-                    Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
-                }
-            }
+        Spacer(Modifier.height(4.dp))
+        LoadLegend {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Tok.Pink))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Tok.Ink))
                 Spacer(Modifier.width(4.dp))
                 Text("Deadline", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
             }

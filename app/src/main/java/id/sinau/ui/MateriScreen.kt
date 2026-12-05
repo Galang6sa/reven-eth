@@ -10,11 +10,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Link
@@ -28,9 +29,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,13 +43,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+enum class MateriTab { Materi, Catatan }
+
+private val folderColors = listOf(Tok.Green, Tok.Blue, Tok.Pink)
+
 fun latestMateri(all: List<Materi>, n: Int): List<Materi> {
     val files = all.filter { it.url != null }
     return if (files.any { it.date != null }) files.sortedByDescending { it.date ?: 0L }.take(n)
     else files.takeLast(n).reversed()
 }
 
-/** Tautan → browser. File → unduh dulu kalau belum ada, lalu PDF dibuka di app, lainnya di app lain. */
+/** Tautan → browser. File → unduh dulu bila belum ada, lalu PDF di app, lainnya di app lain. */
 fun openMaterial(ctx: Context, vm: AppViewModel, nav: Nav, url: String, folder: String, title: String) {
     if (!isDownloadable(url)) { openUrl(ctx, url); return }
     val open: (File) -> Unit = { f ->
@@ -63,10 +70,16 @@ private fun ExtBadge(url: String?) {
         !isDownloadable(url) -> "LINK"
         else -> url.substringBefore('?').substringAfterLast('.').uppercase().take(4)
     }
+    val tone = when (ext) {
+        "PDF" -> Tone.Pink
+        "PPT", "PPTX", "DOC", "DOCX", "XLS", "XLSX" -> Tone.Blue
+        "LINK", "MP4" -> Tone.Green
+        else -> Tone.Neutral
+    }
     Box(
-        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Tok.CardMuted),
+        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(tone.strong),
         contentAlignment = Alignment.Center,
-    ) { Text(ext, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2) }
+    ) { Text(ext, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
 }
 
 @Composable
@@ -84,54 +97,92 @@ fun FileRow(title: String, subtitle: String?, url: String?, folder: String, vm: 
         leading = { ExtBadge(url) },
         trailing = {
             when {
-                busy -> CircularProgressIndicator(Modifier.size(18.dp), color = Tok.Blue, strokeWidth = 2.dp)
-                saved -> Icon(Icons.Rounded.CheckCircle, "Tersimpan offline", tint = Tok.Green, modifier = Modifier.size(20.dp))
-                isFile -> Icon(Icons.Rounded.Download, "Unduh", tint = Tok.Ink3, modifier = Modifier.size(20.dp))
-                url != null -> Icon(Icons.Rounded.Link, "Tautan", tint = Tok.Ink3, modifier = Modifier.size(20.dp))
+                busy -> CircularProgressIndicator(Modifier.size(20.dp), color = Tok.Ink, strokeWidth = 2.dp)
+                saved -> Icon(Icons.Rounded.CheckCircle, "Tersimpan offline", tint = Tok.GreenInk, modifier = Modifier.size(22.dp))
+                isFile -> Icon(Icons.Rounded.Download, "Unduh", tint = Tok.Ink2, modifier = Modifier.size(22.dp))
+                url != null -> Icon(Icons.Rounded.Link, "Tautan", tint = Tok.Ink2, modifier = Modifier.size(22.dp))
                 else -> {}
             }
         },
     )
 }
 
+/** Folder matkul (ref "Saved"): bentuk folder = model mental "tempat file". */
+@Composable
+private fun FolderCard(name: String, count: Int, color: Color, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick)) {
+        Box(Modifier.width(72.dp).height(16.dp).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).background(color))
+        Column(
+            Modifier.fillMaxWidth().height(124.dp)
+                .clip(RoundedCornerShape(topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 22.dp))
+                .background(color).padding(16.dp),
+        ) {
+            Avatar(name, 36.dp, bg = Tok.Card)
+            Spacer(Modifier.weight(1f))
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("$count file", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
+        }
+    }
+}
+
 @Composable
 fun MateriScreen(vm: AppViewModel, nav: Nav) {
     val d by vm.data.collectAsStateWithLifecycle()
+    val now by vm.now.collectAsStateWithLifecycle()
     val materi by vm.materi.collectAsStateWithLifecycle()
+    val notes by vm.notes.collectAsStateWithLifecycle()
     val syncing by vm.materiSyncing.collectAsStateWithLifecycle()
     val tick by vm.fileTick.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableStateOf(MateriTab.Materi) }
     var query by rememberSaveable { mutableStateOf("") }
     val saved = remember(tick, materi) { vm.savedCount() }
-    val fileCount = materi.count { it.url != null }
-    val latest = remember(materi) { latestMateri(materi, 5) }
-    val found = remember(materi, query) {
+    val latest = remember(materi) { latestMateri(materi, 4) }
+    val foundMateri = remember(materi, query) {
         if (query.isBlank()) emptyList() else materi.filter { it.title.contains(query, ignoreCase = true) }
+    }
+    val foundNotes = remember(notes, query) {
+        if (query.isBlank()) notes
+        else notes.filter { it.title.contains(query, ignoreCase = true) || it.body.contains(query, ignoreCase = true) }
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            ScreenTitle("Materi", "$fileCount file · $saved tersimpan offline") {
+            ScreenTitle("Materi", "${materi.count { it.url != null }} file · $saved offline · ${notes.size} catatan") {
                 if (syncing) {
-                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(18.dp), color = Tok.Blue, strokeWidth = 2.dp)
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(20.dp), color = Tok.Ink, strokeWidth = 2.dp)
                     }
                 } else {
                     CircleIconButton(Icons.Rounded.Refresh, "Tarik materi", { vm.refreshMateri() })
                 }
             }
         }
-        item { SearchField(query, { query = it }, "Cari judul materi…") }
-        if (query.isNotBlank()) {
+        item { Segmented(listOf(MateriTab.Materi to "Materi", MateriTab.Catatan to "Catatan"), tab, fill = true) { tab = it } }
+        item { SearchField(query, { query = it }, if (tab == MateriTab.Materi) "Cari judul materi…" else "Cari catatan…") }
+
+        if (tab == MateriTab.Catatan) {
+            item { PillButton("Catatan baru", onClick = { nav.editor(null, vm.currentCourseId()) }, icon = Icons.Rounded.Add) }
+            if (foundNotes.isEmpty()) {
+                item {
+                    EmptyNote(
+                        if (notes.isEmpty()) "Belum ada catatan. Saat jam kuliah, catatan baru otomatis ditandai ke matkul yang sedang berlangsung."
+                        else "Tidak ada yang cocok."
+                    )
+                }
+            } else {
+                items(foundNotes, key = { it.id }) { n -> NoteCard(n, d, now) { nav.editor(n.id, null) } }
+            }
+        } else if (query.isNotBlank()) {
             item {
-                if (found.isEmpty()) {
+                if (foundMateri.isEmpty()) {
                     EmptyNote("Tidak ada materi yang cocok.")
                 } else {
                     ListCard {
-                        found.forEachIndexed { i, m ->
+                        foundMateri.forEachIndexed { i, m ->
                             if (i > 0) RowDivider()
                             FileRow(m.title, d.byId[m.courseId]?.nama, m.url, "materi/${m.courseId}", vm, nav)
                         }
@@ -151,18 +202,17 @@ fun MateriScreen(vm: AppViewModel, nav: Nav) {
                     }
                 }
             }
-            item { SectionTitle("Per mata kuliah") }
-            item {
-                ListCard {
-                    d.courses.forEachIndexed { i, c ->
-                        if (i > 0) RowDivider()
-                        val n = materi.count { it.courseId == c.id }
-                        ListRow(
-                            c.nama, "$n materi",
-                            onClick = { nav.course(c.id, CourseTab.Materi) },
-                            leading = { Avatar(c.nama) },
-                            trailing = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Tok.Ink3) },
-                        )
+            item { SectionTitle("Folder matkul", d.courses.size.toString()) }
+            d.courses.chunked(2).forEachIndexed { r, row ->
+                item(key = "folder$r") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEachIndexed { j, c ->
+                            FolderCard(
+                                c.nama, materi.count { it.courseId == c.id }, folderColors[(r * 2 + j) % 3],
+                                Modifier.weight(1f),
+                            ) { nav.course(c.id, CourseTab.Materi) }
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -170,7 +220,7 @@ fun MateriScreen(vm: AppViewModel, nav: Nav) {
     }
 }
 
-/** Penampil PDF sederhana: halaman dirender satu per satu saat terlihat (ringan untuk Helio G85). */
+/** Penampil PDF ringan: halaman dirender satu per satu saat terlihat. */
 @Composable
 fun PdfViewerScreen(path: String, title: String, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -189,13 +239,10 @@ fun PdfViewerScreen(path: String, title: String, onBack: () -> Unit) {
                 title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
-            Text(
-                "Buka di app lain", style = MaterialTheme.typography.labelLarge, color = Tok.Blue,
-                modifier = Modifier.clip(CircleShape).clickable { openLocalFile(ctx, file) }.padding(8.dp),
-            )
+            PillButton("App lain", onClick = { openLocalFile(ctx, file) }, primary = false)
         }
         if (renderer == null) {
-            Box(Modifier.padding(16.dp)) { EmptyNote("PDF tidak bisa dibuka di sini. Coba \"Buka di app lain\".") }
+            Box(Modifier.padding(16.dp)) { EmptyNote("PDF tidak bisa dibuka di sini. Coba \"App lain\".") }
         } else {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val widthPx = constraints.maxWidth
@@ -231,10 +278,10 @@ private fun PdfPage(r: PdfRenderer, index: Int, widthPx: Int) {
             }.getOrNull()
         }
     }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(12.dp)
     val img = bmp
     if (img == null) {
-        Box(Modifier.fillMaxWidth().aspectRatio(0.707f).clip(shape).background(Tok.Card).border(1.dp, Tok.Line, shape))
+        Box(Modifier.fillMaxWidth().aspectRatio(0.707f).clip(shape).background(Tok.Card))
     } else {
         Image(
             bitmap = img, contentDescription = "Halaman ${index + 1}",

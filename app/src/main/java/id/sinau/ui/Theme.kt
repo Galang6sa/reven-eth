@@ -15,34 +15,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.sinau.R
 
-/** Netral + 3 warna status. Warna hanya untuk arti, bukan dekorasi. */
+/**
+ * Latar putih + hitam sebagai jangkar, 3 blok pastel yang masing-masing punya satu arti.
+ * Tanpa bayangan: kartu netral dibedakan lewat isi abu-krem muda (Surface), bukan elevasi.
+ */
 object Tok {
-    val Paper = Color(0xFFF5F6F8)
-    val Card = Color(0xFFFFFFFF)
-    val CardMuted = Color(0xFFEEF0F3)
-    val Line = Color(0xFFE3E6EB)
-    val Ink = Color(0xFF111827)
-    val Ink2 = Color(0xFF4B5563)
-    val Ink3 = Color(0xFF6B7280)
+    val Paper = Color(0xFFFFFFFF)      // latar halaman
+    val Surface = Color(0xFFF5F3EF)    // kartu netral, kolom cari, chip, tombol bulat
+    val Card = Color(0xFFFFFFFF)       // elemen di atas kartu atau blok berwarna
+    val CardMuted = Color(0xFFEBE7E0)  // track grafik, sel kosong, tag netral
+    val Line = Color(0xFFE6E2DB)
+    val Ink = Color(0xFF121212)
+    val Ink2 = Color(0xFF4A4640)
+    val Ink3 = Color(0xFF6B665E)
+    val OnInkMuted = Color(0xFF8F8A83)
 
-    val Blue = Color(0xFF2563EB)      // aksi & info
-    val BlueSoft = Color(0xFFE8F0FE)
-    val BlueMid = Color(0xFFBCD0FA)
-    val BlueInk = Color(0xFF1E3A8A)
+    val Green = Color(0xFF8EE3AC)      // aman · selesai · hadir
+    val GreenSoft = Color(0xFFDDF5E5)
+    val GreenInk = Color(0xFF0E5A2E)
 
-    val Green = Color(0xFF15803D)     // beres: hadir, terkumpul, presensi terbuka
-    val GreenSoft = Color(0xFFE7F5EC)
-    val GreenInk = Color(0xFF14532D)
+    val Blue = Color(0xFF9CCFFF)       // info · kuliah · sedang
+    val BlueSoft = Color(0xFFDFEEFF)
+    val BlueInk = Color(0xFF0B4A85)
 
-    val Pink = Color(0xFFDB2777)      // perlu perhatian: deadline, tidak tercatat, belum dibaca
-    val PinkSoft = Color(0xFFFCE7F1)
-    val PinkInk = Color(0xFF831843)
+    val Pink = Color(0xFFFF9ECB)       // mendesak · padat · ujian
+    val PinkSoft = Color(0xFFFFE2EF)
+    val PinkInk = Color(0xFF8A1550)
 }
 
 enum class Tone(val soft: Color, val strong: Color, val ink: Color) {
-    Neutral(Tok.CardMuted, Tok.Ink2, Tok.Ink2),
-    Blue(Tok.BlueSoft, Tok.Blue, Tok.BlueInk),
+    Neutral(Tok.CardMuted, Tok.CardMuted, Tok.Ink2),
     Green(Tok.GreenSoft, Tok.Green, Tok.GreenInk),
+    Blue(Tok.BlueSoft, Tok.Blue, Tok.BlueInk),
     Pink(Tok.PinkSoft, Tok.Pink, Tok.PinkInk),
 }
 
@@ -58,11 +62,11 @@ private fun style(size: Int, line: Int, bold: Boolean, track: Double = 0.0) = Te
 )
 
 val SinauType = Typography(
-    displayLarge = style(30, 36, true, -0.8),
-    headlineSmall = style(22, 28, true, -0.3),
-    titleLarge = style(18, 24, true, -0.2),
-    titleMedium = style(16, 22, true),
-    bodyLarge = style(16, 22, false),
+    displayLarge = style(40, 44, true, -1.4),
+    headlineSmall = style(22, 30, true, -0.3),
+    titleLarge = style(22, 28, true, -0.4),
+    titleMedium = style(16, 22, true, -0.1),
+    bodyLarge = style(16, 24, false),
     bodyMedium = style(14, 20, false),
     labelLarge = style(14, 18, true),
     labelMedium = style(12, 16, false),
@@ -72,22 +76,22 @@ val SinauType = Typography(
 fun SinauTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = lightColorScheme(
-            primary = Tok.Blue, onPrimary = Color.White,
+            primary = Tok.Ink, onPrimary = Color.White,
             secondary = Tok.Ink2, onSecondary = Color.White,
             background = Tok.Paper, onBackground = Tok.Ink,
             surface = Tok.Paper, onSurface = Tok.Ink,
-            surfaceVariant = Tok.CardMuted, onSurfaceVariant = Tok.Ink2,
+            surfaceVariant = Tok.Surface, onSurfaceVariant = Tok.Ink2,
             surfaceTint = Color.Transparent,
             outline = Tok.Line, outlineVariant = Tok.Line,
-            error = Tok.Pink,
-            surfaceContainerLowest = Tok.Card, surfaceContainerLow = Tok.Card, surfaceContainer = Tok.Card,
+            error = Tok.PinkInk,
+            surfaceContainerLowest = Tok.Paper, surfaceContainerLow = Tok.Surface, surfaceContainer = Tok.Surface,
             surfaceContainerHigh = Tok.CardMuted, surfaceContainerHighest = Tok.CardMuted,
         ),
         typography = SinauType,
         shapes = Shapes(
-            small = RoundedCornerShape(10.dp),
-            medium = RoundedCornerShape(14.dp),
-            large = RoundedCornerShape(20.dp),
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(20.dp),
+            large = RoundedCornerShape(28.dp),
         ),
         content = content,
     )

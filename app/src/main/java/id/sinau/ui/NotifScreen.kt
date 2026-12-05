@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.HowToReg
 import androidx.compose.material.icons.outlined.Notifications
@@ -42,7 +43,7 @@ private fun Notif.group(): NotifFilter = when {
 }
 
 private fun Notif.tone(): Tone = when {
-    code == "TUGAS-DINILAI" -> Tone.Blue
+    code == "TUGAS-DINILAI" -> Tone.Green
     group() == NotifFilter.Presensi -> Tone.Green
     group() == NotifFilter.Tugas -> Tone.Pink
     group() == NotifFilter.Materi -> Tone.Blue
@@ -92,15 +93,16 @@ fun NotifScreen(vm: AppViewModel, nav: Nav) {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        item { CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop) }
         item { ScreenTitle("Notifikasi", "${notifs.count { it.unread }} belum dibaca") }
         item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NotifFilter.entries.forEach { f -> ChoiceChip(f.label, filter == f) { filter = f } }
-                ChoiceChip("Belum dibaca", unreadOnly, Tok.PinkSoft) { unreadOnly = !unreadOnly }
+                ChoiceChip("Belum dibaca", unreadOnly, Tok.Pink) { unreadOnly = !unreadOnly }
             }
         }
         if (shown.isEmpty()) item { EmptyNote("Tidak ada notifikasi.") }
@@ -108,7 +110,7 @@ fun NotifScreen(vm: AppViewModel, nav: Nav) {
             item(key = "h$date") {
                 Text(
                     dayHeader(date, now), style = MaterialTheme.typography.labelLarge, color = Tok.Ink3,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
                 )
             }
             item(key = "g$date") {
@@ -127,11 +129,11 @@ fun NotifScreen(vm: AppViewModel, nav: Nav) {
 private fun NotifRow(n: Notif, onClick: () -> Unit) {
     val tone = n.tone()
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Box(Modifier.size(36.dp).clip(CircleShape).background(tone.soft), contentAlignment = Alignment.Center) {
-            Icon(n.icon(), null, tint = tone.ink, modifier = Modifier.size(18.dp))
+        Box(Modifier.size(40.dp).clip(CircleShape).background(tone.strong), contentAlignment = Alignment.Center) {
+            Icon(n.icon(), null, tint = Tok.Ink, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -146,7 +148,7 @@ private fun NotifRow(n: Notif, onClick: () -> Unit) {
         }
         if (n.unread) {
             Spacer(Modifier.width(8.dp))
-            Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(Tok.Pink))
+            Box(Modifier.padding(top = 6.dp).size(10.dp).clip(CircleShape).background(Tok.PinkInk))
         }
     }
 }

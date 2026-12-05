@@ -83,8 +83,8 @@ fun AgendaScreen(vm: AppViewModel, nav: Nav) {
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { ScreenTitle("Agenda", "${dayName(selected)}, ${dateLabel(selected)}") }
         item { Segmented(listOf(AgendaMode.Week to "Minggu", AgendaMode.Month to "Bulan"), mode) { mode = it } }
@@ -118,41 +118,42 @@ fun AgendaScreen(vm: AppViewModel, nav: Nav) {
 @Composable
 private fun WeekStrip(selected: LocalDate, today: LocalDate, d: AppData, onSelect: (LocalDate) -> Unit) {
     val monday = selected.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    val busy = remember(d, monday) { (0..6).map { entriesOn(monday.plusDays(it.toLong()), d).isNotEmpty() } }
-    FlatCard(padding = PaddingValues(12.dp)) {
+    val loads = remember(d, monday) { (0..6).map { entriesOn(monday.plusDays(it.toLong()), d).size } }
+    FlatCard(padding = PaddingValues(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Minggu lalu", { onSelect(selected.minusWeeks(1)) })
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Minggu lalu", { onSelect(selected.minusWeeks(1)) }, bg = Tok.CardMuted)
             Text(
                 "${dateLabel(monday)} – ${dateLabel(monday.plusDays(6))}",
                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
             )
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Minggu depan", { onSelect(selected.plusWeeks(1)) })
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Minggu depan", { onSelect(selected.plusWeeks(1)) }, bg = Tok.CardMuted)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (i in 0..6) {
                 val day = monday.plusDays(i.toLong())
                 val sel = day == selected
                 Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                        .background(if (sel) Tok.Blue else Color.Transparent)
-                        .clickable { onSelect(day) }.padding(vertical = 8.dp),
+                    Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable { onSelect(day) }.padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(dayName(day, short = true), style = MaterialTheme.typography.labelMedium, color = if (sel) Color.White else Tok.Ink3)
                     Text(
-                        "${day.dayOfMonth}", style = MaterialTheme.typography.titleMedium,
-                        color = if (sel) Color.White else Tok.Ink,
-                        fontWeight = if (day == today) FontWeight.Bold else FontWeight.Normal,
+                        dayName(day, short = true), style = MaterialTheme.typography.labelMedium,
+                        color = if (day == today) Tok.Ink else Tok.Ink3,
+                        fontWeight = if (day == today) FontWeight.Bold else null,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     Box(
-                        Modifier.size(5.dp).clip(CircleShape)
-                            .background(if (!busy[i]) Color.Transparent else if (sel) Color.White else Tok.Blue)
-                    )
+                        Modifier.size(40.dp).clip(CircleShape).background(if (sel) Tok.Ink else loadColor(loads[i])),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (sel) Color.White else Tok.Ink)
+                    }
                 }
             }
         }
+        Spacer(Modifier.height(12.dp))
+        LoadLegend()
     }
 }
 
@@ -174,36 +175,34 @@ private fun MonthCard(
     }
     FlatCard(padding = PaddingValues(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Bulan lalu", { onMonth(month.minusMonths(1)) })
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Bulan lalu", { onMonth(month.minusMonths(1)) }, bg = Tok.CardMuted)
             Text(
                 month.format(DateTimeFormatter.ofPattern("MMMM yyyy", idLocale)),
                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
             )
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Bulan depan", { onMonth(month.plusMonths(1)) })
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Bulan depan", { onMonth(month.plusMonths(1)) }, bg = Tok.CardMuted)
         }
         Spacer(Modifier.height(12.dp))
         HeatmapCalendar(month, load, marks, selected, today, onSelect)
     }
 }
 
+/** Jam dan kegiatan disambung garis (Uniform Connectedness). */
 @Composable
 private fun AgendaRow(e: AgendaEntry, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Column(Modifier.width(52.dp).padding(top = 14.dp)) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        Column(Modifier.width(56.dp).fillMaxHeight().padding(top = 16.dp)) {
             Text(e.start.format(hm), style = MaterialTheme.typography.labelLarge)
             e.end?.let { Text(it.format(hm), style = MaterialTheme.typography.labelMedium, color = Tok.Ink3) }
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.padding(start = 2.dp).width(2.dp).weight(1f).background(Tok.Line))
         }
-        FlatCard(Modifier.weight(1f), onClick = onClick, padding = PaddingValues(0.dp)) {
-            Row(Modifier.height(IntrinsicSize.Min)) {
-                Box(Modifier.width(4.dp).fillMaxHeight().background(e.tone.strong))
-                Column(Modifier.padding(14.dp)) {
-                    StatusChip(e.kind.label, e.tone)
-                    Spacer(Modifier.height(6.dp))
-                    Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (e.subtitle.isNotBlank()) {
-                        Text(e.subtitle, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+        FlatCard(Modifier.weight(1f), color = e.tone.strong, onClick = onClick) {
+            if (e.kind == Kind.Ujian) Tag(e.kind.label, Tok.Ink, Color.White) else Tag(e.kind.label, Tok.Card, Tok.Ink)
+            Spacer(Modifier.height(8.dp))
+            Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (e.subtitle.isNotBlank()) {
+                Text(e.subtitle, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }

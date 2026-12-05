@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Language
@@ -20,7 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,6 +52,13 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
         return
     }
     val sessions = d.sessionsByCourse[courseId].orEmpty()
+    val pct = attendanceOf(sessions).pct
+    // Warna hero = status kehadiran (Similarity): hijau aman, pink di bawah batas, biru belum ada data.
+    val hero = when {
+        pct == null -> Tok.Blue
+        pct < MIN_ATTENDANCE -> Tok.Pink
+        else -> Tok.Green
+    }
     val tasks = remember(d) { d.tasks.filter { it.courseId == courseId }.sortedByDescending { it.deadline ?: 0L } }
     val files = remember(materi) { materi.filter { it.courseId == courseId } }
     val courseNotes = remember(notes) { notes.filter { it.courseId == courseId } }
@@ -64,29 +71,36 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop) }
         item {
-            Column {
+            FlatCard(color = hero, padding = PaddingValues(22.dp)) {
                 Text(c.nama, style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(4.dp))
-                Text(c.dosen, style = MaterialTheme.typography.bodyLarge, color = Tok.Ink2)
-                if (info.isNotBlank()) Text(info, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3)
-                Spacer(Modifier.height(12.dp))
+                Text(c.dosen, style = MaterialTheme.typography.bodyLarge)
+                if (info.isNotBlank()) Text(info, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
+                Spacer(Modifier.height(16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     contact.first?.let { email ->
-                        PillButton("Email dosen", onClick = { openUrl(ctx, "mailto:$email") }, icon = Icons.Rounded.Email, primary = false)
+                        PillButton("Email dosen", onClick = { openUrl(ctx, "mailto:$email") }, icon = Icons.Rounded.Email)
                     }
                     contact.second?.let { url ->
-                        PillButton("Kelas virtual", onClick = { openUrl(ctx, url) }, icon = Icons.Rounded.Videocam, primary = false)
+                        PillButton("Kelas virtual", onClick = { openUrl(ctx, url) }, icon = Icons.Rounded.Videocam, container = Tok.Card, content = Tok.Ink)
                     }
                     PillButton(
                         "ETHOL", onClick = { openUrl(ctx, "https://ethol.pens.ac.id/mahasiswa/matakuliah/$courseId") },
-                        icon = Icons.Rounded.Language, primary = false,
+                        icon = Icons.Rounded.Language, container = Tok.Card, content = Tok.Ink,
                     )
                 }
             }
+        }
+        item {
+            PillButton(
+                "Tanya AI soal matkul ini", icon = Icons.Rounded.AutoAwesome,
+                container = Tok.Pink, content = Tok.Ink, modifier = Modifier.fillMaxWidth(),
+                onClick = { nav.ai("Apa yang perlu aku perhatikan di matkul ${c.nama}? Cek tugas, kehadiran, dan materi terbarunya.") },
+            )
         }
         item { Segmented(CourseTab.entries.map { it to it.label }, tab, fill = true) { tab = it } }
         when (tab) {
@@ -106,27 +120,14 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
             CourseTab.Tugas -> {
                 val graded = tasks.filter { it.grade != null }.sortedBy { it.deadline ?: 0L }.takeLast(8)
                 if (graded.size >= 2) item { GradeChart(graded) }
-                if (tasks.isEmpty()) {
-                    item { EmptyNote("Belum ada tugas.") }
-                } else {
-                    item {
-                        ListCard {
-                            tasks.forEachIndexed { i, t ->
-                                if (i > 0) RowDivider()
-                                TaskListRow(t, c, now) { nav.task(t.id) }
-                            }
-                        }
-                    }
-                }
+                if (tasks.isEmpty()) item { EmptyNote("Belum ada tugas.") }
+                else item { TaskStack(tasks, d, now) { nav.task(it.id) } }
             }
             CourseTab.Presensi -> item { AttendanceDetail(sessions) }
             CourseTab.Catatan -> {
                 item { PillButton("Catatan baru", onClick = { nav.editor(null, courseId) }, icon = Icons.Rounded.Edit) }
-                if (courseNotes.isEmpty()) {
-                    item { EmptyNote("Belum ada catatan untuk matkul ini.") }
-                } else {
-                    items(courseNotes, key = { it.id }) { n -> NoteCard(n, d, now) { nav.editor(n.id, null) } }
-                }
+                if (courseNotes.isEmpty()) item { EmptyNote("Belum ada catatan untuk matkul ini.") }
+                else items(courseNotes, key = { it.id }) { n -> NoteCard(n, d, now) { nav.editor(n.id, null) } }
             }
         }
     }
@@ -140,41 +141,50 @@ private fun AttendanceDetail(sessions: List<Session>) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             RingChart(
                 (pct ?: 0) / 100f, if ((pct ?: 100) < MIN_ATTENDANCE) Tok.Pink else Tok.Green,
-                Tok.CardMuted, diameter = 84.dp,
+                Tok.CardMuted, diameter = 92.dp, stroke = 12.dp,
             ) { Text(pct?.let { "$it%" } ?: "–", style = MaterialTheme.typography.titleMedium) }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text("Kehadiran", style = MaterialTheme.typography.titleMedium)
                 Text(
                     if (att.total == 0) "Belum ada data. Ketuk ↻ di Beranda." else "Hadir ${att.attended} dari ${att.total} sesi",
-                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3,
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                 )
                 val missed = att.total - att.attended
-                if (missed > 0) Text("$missed sesi tidak tercatat", style = MaterialTheme.typography.bodyMedium, color = Tok.Pink)
+                if (missed > 0) Text("$missed sesi tidak tercatat", style = MaterialTheme.typography.labelLarge, color = Tok.PinkInk)
             }
         }
         if (sessions.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
-            sessions.chunked(8).forEachIndexed { row, chunk ->
+            Spacer(Modifier.height(16.dp))
+            sessions.chunked(7).forEachIndexed { row, chunk ->
                 Row(Modifier.padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     chunk.forEachIndexed { i, s ->
                         Box(
-                            Modifier.size(30.dp).clip(CircleShape).background(if (s.attended) Tok.Green else Tok.Pink),
+                            Modifier.size(34.dp).clip(CircleShape).background(if (s.attended) Tok.Green else Tok.Pink),
                             contentAlignment = Alignment.Center,
-                        ) { Text("${row * 8 + i + 1}", style = MaterialTheme.typography.labelMedium, color = Color.White) }
+                        ) { Text("${row * 7 + i + 1}", style = MaterialTheme.typography.labelLarge) }
                     }
                 }
             }
             val missedList = sessions.filter { !it.attended }
             if (missedList.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                Text("Tidak tercatat:", style = MaterialTheme.typography.labelLarge, color = Tok.PinkInk)
                 missedList.forEach { s ->
                     val t = at(s.time)
                     Text(
                         "• ${dayName(t.toLocalDate())}, ${dateLabel(t.toLocalDate())} ${t.format(hm)}",
                         style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                     )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                listOf(Tok.Green to "Hadir", Tok.Pink to "Tidak tercatat").forEach { (color, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+                        Spacer(Modifier.width(4.dp))
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
+                    }
                 }
             }
         }
@@ -193,8 +203,8 @@ private fun GradeChart(graded: List<Task>) {
         BarChart(
             values = graded.map { (it.grade ?: 0.0).toFloat() },
             labels = graded.indices.map { "T${it + 1}" },
-            fill = Tok.BlueMid, highlight = graded.lastIndex, highlightFill = Tok.Blue,
-            height = 100.dp, maxValue = 100f, valueText = { it.roundToInt().toString() },
+            fill = Tok.Blue, highlight = graded.lastIndex, highlightFill = Tok.Pink,
+            height = 110.dp, maxValue = 100f, valueText = { it.roundToInt().toString() },
         )
     }
 }

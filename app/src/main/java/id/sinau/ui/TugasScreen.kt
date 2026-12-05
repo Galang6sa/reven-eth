@@ -1,10 +1,15 @@
 package id.sinau.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Upload
@@ -15,63 +20,83 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.text.HtmlCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import id.sinau.WIB
 import id.sinau.data.Course
 import id.sinau.data.Task
 import id.sinau.data.etholFileUrl
 import id.sinau.data.fileNameOf
+import java.time.DayOfWeek
 import java.time.ZonedDateTime
+import java.time.temporal.TemporalAdjusters
 import kotlin.math.roundToInt
 
 enum class TaskFilter(val label: String) { Belum("Belum"), Terkumpul("Terkumpul"), Dinilai("Dinilai") }
 
 private const val DAY_MS = 86_400_000L
 
-@Composable
-fun TugasScreen(vm: AppViewModel, nav: Nav) {
-    val d by vm.data.collectAsStateWithLifecycle()
-    val now by vm.now.collectAsStateWithLifecycle()
-    var filter by rememberSaveable { mutableStateOf(TaskFilter.Belum) }
-    val groups = remember(d, now) {
-        val nowMs = now.toInstant().toEpochMilli()
-        mapOf(
-            TaskFilter.Belum to d.tasks
-                .filter { it.submittedAt == null && it.grade == null && (it.deadline ?: Long.MAX_VALUE) > nowMs - 30 * DAY_MS }
-                .sortedWith(compareBy<Task> { (it.deadline ?: Long.MAX_VALUE) < nowMs }.thenBy { it.deadline ?: Long.MAX_VALUE }),
-            TaskFilter.Terkumpul to d.tasks.filter { it.submittedAt != null && it.grade == null }.sortedByDescending { it.submittedAt ?: 0L },
-            TaskFilter.Dinilai to d.tasks.filter { it.grade != null }.sortedByDescending { it.deadline ?: 0L },
-        )
+/** Skala yang sama dengan heatmap: hijau aman/selesai, biru ≤3 hari, pink ≤24 jam atau terlewat. */
+fun taskTone(t: Task, nowMs: Long): Tone {
+    val dl = t.deadline
+    return when {
+        t.submittedAt != null || t.grade != null -> Tone.Green
+        dl == null -> Tone.Neutral
+        dl - nowMs < DAY_MS -> Tone.Pink
+        dl - nowMs < 3 * DAY_MS -> Tone.Blue
+        else -> Tone.Green
     }
-    val list = groups[filter].orEmpty()
+}
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item { ScreenTitle("Tugas", "${groups[TaskFilter.Belum].orEmpty().size} belum dikumpulkan") }
-        item {
-            Segmented(TaskFilter.entries.map { it to "${it.label} ${groups[it].orEmpty().size}" }, filter, fill = true) { filter = it }
-        }
-        if (list.isEmpty()) {
-            item {
-                EmptyNote(
-                    when (filter) {
-                        TaskFilter.Belum -> "Tidak ada tugas yang menunggu."
-                        TaskFilter.Terkumpul -> "Belum ada tugas terkumpul yang menunggu nilai."
-                        TaskFilter.Dinilai -> "Belum ada tugas yang dinilai."
+fun taskWhen(t: Task, now: ZonedDateTime): String {
+    val nowMs = now.toInstant().toEpochMilli()
+    val sub = t.submittedAt
+    val dl = t.deadline
+    return when {
+        sub != null -> "Dikumpulkan ${whenText(at(sub), now)}"
+        dl == null -> "Tanpa deadline"
+        dl < nowMs -> "Terlewat · ${whenText(at(dl), now)}"
+        else -> "${whenText(at(dl), now)} · ${shortLeft(now, at(dl))} lagi"
+    }
+}
+
+/** Kartu tugas bertumpuk (ref pet care): lingkaran kosong = belum (Zeigarnik), terisi = selesai. */
+@Composable
+fun TaskStack(list: List<Task>, d: AppData, now: ZonedDateTime, onOpen: (Task) -> Unit) {
+    val nowMs = now.toInstant().toEpochMilli()
+    Column(verticalArrangement = Arrangement.spacedBy((-22).dp)) {
+        list.forEachIndexed { i, t ->
+            val tone = taskTone(t, nowMs)
+            FlatCard(
+                color = tone.strong,
+                onClick = { onOpen(t) },
+                padding = PaddingValues(start = 20.dp, end = 18.dp, top = 18.dp, bottom = if (i == list.lastIndex) 20.dp else 40.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            d.byId[t.courseId]?.nama ?: "Mata kuliah", style = MaterialTheme.typography.labelMedium,
+                            color = Tok.Ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(6.dp))
+                        Text(taskWhen(t, now), style = MaterialTheme.typography.bodyMedium)
                     }
-                )
-            }
-        } else {
-            item {
-                ListCard {
-                    list.forEachIndexed { i, t ->
-                        if (i > 0) RowDivider()
-                        TaskListRow(t, d.byId[t.courseId], now) { nav.task(t.id) }
+                    Spacer(Modifier.width(12.dp))
+                    val g = t.grade
+                    when {
+                        g != null -> Tag("Nilai ${g.roundToInt()}", Tok.Card, Tok.Ink)
+                        t.submittedAt != null -> Box(
+                            Modifier.size(30.dp).clip(CircleShape).background(Tok.Ink),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Rounded.Check, "Terkumpul", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                        else -> Box(Modifier.size(30.dp).border(2.dp, Tok.Ink, CircleShape))
                     }
                 }
             }
@@ -80,19 +105,92 @@ fun TugasScreen(vm: AppViewModel, nav: Nav) {
 }
 
 @Composable
-fun TaskListRow(t: Task, course: Course?, now: ZonedDateTime, onClick: () -> Unit) {
+fun TugasScreen(vm: AppViewModel, nav: Nav) {
+    val d by vm.data.collectAsStateWithLifecycle()
+    val now by vm.now.collectAsStateWithLifecycle()
+    var filter by rememberSaveable { mutableStateOf(TaskFilter.Belum) }
     val nowMs = now.toInstant().toEpochMilli()
-    ListRow(t.title, course?.nama, onClick = onClick, trailing = {
-        val g = t.grade
-        val dl = t.deadline
-        when {
-            g != null -> StatusChip("Nilai ${g.roundToInt()}", Tone.Blue)
-            t.submittedAt != null -> StatusChip("Terkumpul", Tone.Green)
-            dl == null -> {}
-            dl < nowMs -> StatusChip("Terlewat", Tone.Pink)
-            dl - nowMs < 3 * DAY_MS -> StatusChip(shortLeft(now, at(dl)), Tone.Pink)
-            else -> StatusChip(dateLabel(at(dl).toLocalDate()), Tone.Neutral)
+    val groups = remember(d, now) {
+        mapOf(
+            TaskFilter.Belum to d.tasks
+                .filter { it.submittedAt == null && it.grade == null && (it.deadline ?: Long.MAX_VALUE) > nowMs - 30 * DAY_MS }
+                .sortedWith(compareBy<Task> { (it.deadline ?: Long.MAX_VALUE) < nowMs }.thenBy { it.deadline ?: Long.MAX_VALUE }),
+            TaskFilter.Terkumpul to d.tasks.filter { it.submittedAt != null && it.grade == null }.sortedByDescending { it.submittedAt ?: 0L },
+            TaskFilter.Dinilai to d.tasks.filter { it.grade != null }.sortedByDescending { it.deadline ?: 0L },
+        )
+    }
+    val week = remember(d, now) {
+        val monday = now.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val ws = monday.atStartOfDay(WIB).toInstant().toEpochMilli()
+        val we = monday.plusDays(7).atStartOfDay(WIB).toInstant().toEpochMilli()
+        d.tasks.filter { (it.deadline ?: -1L) in ws until we }
+    }
+    val list = groups[filter].orEmpty()
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item { ScreenTitle("Tugas", "${groups[TaskFilter.Belum].orEmpty().size} belum dikumpulkan") }
+        item {
+            val done = week.count { it.submittedAt != null }
+            FlatCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Target minggu ini", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (week.isEmpty()) "Tidak ada deadline minggu ini" else "$done dari ${week.size} tugas selesai",
+                            style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                        )
+                    }
+                    if (week.isNotEmpty()) Text("${done * 100 / week.size}%", style = MaterialTheme.typography.titleLarge)
+                }
+                Spacer(Modifier.height(12.dp))
+                ProgressSegments(done, week.size, Tok.Green, Tok.CardMuted, height = 12.dp)
+            }
         }
+        item {
+            Segmented(TaskFilter.entries.map { it to "${it.label} ${groups[it].orEmpty().size}" }, filter, fill = true) { filter = it }
+        }
+        if (filter == TaskFilter.Dinilai) {
+            val graded = list.filter { it.grade != null }.sortedBy { it.deadline ?: 0L }.takeLast(8)
+            if (graded.size >= 2) item { GradeCard(graded, d) }
+        }
+        item {
+            when {
+                list.isNotEmpty() -> TaskStack(list, d, now) { nav.task(it.id) }
+                filter == TaskFilter.Belum -> CelebrateCard("Tidak ada tugas yang menunggu.")
+                filter == TaskFilter.Terkumpul -> EmptyNote("Tidak ada kiriman yang menunggu nilai.")
+                else -> EmptyNote("Belum ada tugas yang dinilai.")
+            }
+        }
+    }
+}
+
+@Composable
+private fun GradeCard(graded: List<Task>, d: AppData) {
+    FlatCard {
+        Text("Nilai terbaru", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "rata-rata ${graded.mapNotNull { it.grade }.average().roundToInt()}",
+            style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
+        )
+        Spacer(Modifier.height(14.dp))
+        BarChart(
+            values = graded.map { (it.grade ?: 0.0).toFloat() },
+            labels = graded.map { initials(d.byId[it.courseId]?.nama ?: "-") },
+            fill = Tok.Blue, highlight = graded.lastIndex, highlightFill = Tok.Pink,
+            height = 110.dp, maxValue = 100f, valueText = { it.roundToInt().toString() },
+        )
+    }
+}
+
+/** Baris ringkas (dipakai di daftar padat). */
+@Composable
+fun TaskListRow(t: Task, course: Course?, now: ZonedDateTime, onClick: () -> Unit) {
+    ListRow(t.title, course?.nama, onClick = onClick, trailing = {
+        StatusChip(taskWhen(t, now).substringBefore(" · "), taskTone(t, now.toInstant().toEpochMilli()))
     })
 }
 
@@ -111,40 +209,50 @@ fun TaskDetailScreen(vm: AppViewModel, nav: Nav, taskId: Int) {
         return
     }
     val c = d.byId[t.courseId]
+    val nowMs = now.toInstant().toEpochMilli()
+    val tone = taskTone(t, nowMs)
     val desc = remember(t.description) {
         t.description?.let { HtmlCompat.fromHtml(it, HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim() }.orEmpty()
     }
     val files = remember(t.fileUrls) { t.fileUrls.lines().filter { it.isNotBlank() }.map(::etholFileUrl) }
-    val nowMs = now.toInstant().toEpochMilli()
     val webUrl = "https://ethol.pens.ac.id/mahasiswa/matakuliah/${t.courseId}/tugas"
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop) }
         item {
-            Column {
+            FlatCard(color = tone.strong, padding = PaddingValues(22.dp)) {
                 Text(
-                    c?.nama.orEmpty(), style = MaterialTheme.typography.labelLarge, color = Tok.Blue,
+                    c?.nama.orEmpty(), style = MaterialTheme.typography.labelLarge, color = Tok.Ink2,
                     modifier = Modifier.clickable { nav.course(t.courseId, CourseTab.Tugas) },
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(t.title, style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val dl = t.deadline
-                    when {
-                        t.grade != null -> StatusChip("Dinilai", Tone.Blue)
-                        t.submittedAt != null -> StatusChip("Terkumpul", Tone.Green)
-                        dl != null && dl < nowMs -> StatusChip("Terlewat", Tone.Pink)
-                        else -> StatusChip("Belum dikumpulkan", Tone.Pink)
+                Spacer(Modifier.height(16.dp))
+                val dl = t.deadline
+                val sub = t.submittedAt
+                when {
+                    sub != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Ink, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Terkumpul ${whenText(at(sub), now)}", style = MaterialTheme.typography.titleMedium)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    if (dl != null) {
+                    dl != null && dl > nowMs -> {
+                        Text("${shortLeft(now, at(dl))} lagi", style = MaterialTheme.typography.displayLarge)
                         Text("Deadline ${whenText(at(dl), now)}", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
                     }
+                    dl != null -> {
+                        Text("Terlewat", style = MaterialTheme.typography.displayLarge)
+                        Text("Deadline ${whenText(at(dl), now)}", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
+                    }
+                    else -> Text("Tanpa deadline", style = MaterialTheme.typography.titleMedium)
+                }
+                t.grade?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Tag("Nilai ${it.roundToInt()}", Tok.Ink, Color.White)
                 }
             }
         }
@@ -158,7 +266,7 @@ fun TaskDetailScreen(vm: AppViewModel, nav: Nav, taskId: Int) {
             }
         }
         if (files.isNotEmpty()) {
-            item { SectionTitle("Lampiran dosen") }
+            item { SectionTitle("Lampiran dosen", files.size.toString()) }
             item {
                 ListCard {
                     files.forEachIndexed { i, url ->
@@ -168,43 +276,43 @@ fun TaskDetailScreen(vm: AppViewModel, nav: Nav, taskId: Int) {
                 }
             }
         }
-        item { SectionTitle("Kirimanmu") }
-        item {
-            val sub = t.submittedAt
-            if (sub != null) {
+        t.submissionFile?.let { f ->
+            item {
                 FlatCard(color = Tok.GreenSoft) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Green)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Terkumpul ${whenText(at(sub), now)}", style = MaterialTheme.typography.titleMedium, color = Tok.GreenInk)
-                    }
-                    t.submissionFile?.let { f ->
-                        Spacer(Modifier.height(4.dp))
-                        Text(fileNameOf(etholFileUrl(f)), style = MaterialTheme.typography.bodyMedium, color = Tok.GreenInk)
-                    }
+                    Text("Kirimanmu", style = MaterialTheme.typography.labelLarge, color = Tok.GreenInk)
+                    Text(fileNameOf(etholFileUrl(f)), style = MaterialTheme.typography.bodyLarge)
                 }
-            } else {
-                EmptyNote("Belum ada kiriman.")
             }
         }
-        if (t.grade != null || t.lecturerNote != null) {
+        t.lecturerNote?.let { note ->
             item {
                 FlatCard(color = Tok.BlueSoft) {
-                    t.grade?.let { Text("Nilai ${it.roundToInt()}", style = MaterialTheme.typography.headlineSmall, color = Tok.BlueInk) }
-                    t.lecturerNote?.let {
-                        Spacer(Modifier.height(4.dp))
-                        Text(it, style = MaterialTheme.typography.bodyLarge, color = Tok.BlueInk)
-                    }
+                    Text("Catatan dosen", style = MaterialTheme.typography.labelLarge, color = Tok.BlueInk)
+                    Spacer(Modifier.height(4.dp))
+                    Text(note, style = MaterialTheme.typography.bodyLarge)
                 }
             }
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 PillButton(
                     if (t.submittedAt != null) "Ganti kiriman di ETHOL" else "Kumpulkan di ETHOL",
                     onClick = { openUrl(ctx, webUrl) }, icon = Icons.Rounded.Upload,
+                    modifier = Modifier.fillMaxWidth(), large = true,
                 )
-                PillButton("Catatan untuk tugas ini", onClick = { nav.editor(null, t.courseId) }, icon = Icons.Rounded.Edit, primary = false)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton(
+                        "Tanya AI", icon = Icons.Rounded.AutoAwesome, container = Tok.Pink, content = Tok.Ink,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            nav.ai("Bantu aku mengerjakan tugas \"${t.title}\" (${c?.nama ?: "-"}). Jelaskan langkah-langkahnya dan susun jadwal pengerjaan sebelum deadline.")
+                        },
+                    )
+                    PillButton(
+                        "Catatan", icon = Icons.Rounded.Edit, primary = false,
+                        modifier = Modifier.weight(1f), onClick = { nav.editor(null, t.courseId) },
+                    )
+                }
                 Text(
                     "Kumpul langsung dari app menyusul setelah HAR kumpul tugas tersedia.",
                     style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,

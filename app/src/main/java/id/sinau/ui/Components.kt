@@ -15,9 +15,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,18 +39,19 @@ import java.io.File
 import java.time.Duration
 import java.time.ZonedDateTime
 
-/** Batas kehadiran untuk warna peringatan (pink). */
+/** Batas kehadiran aman; di bawah ini warnanya pink. */
 const val MIN_ATTENDANCE = 75
 
-private val CardShape = RoundedCornerShape(20.dp)
+private val CardShape = RoundedCornerShape(28.dp)
 
+/** Kartu netral default: abu-krem muda di atas latar putih (tanpa bayangan, tanpa garis). */
 @Composable
 fun FlatCard(
     modifier: Modifier = Modifier,
-    color: Color = Tok.Card,
-    border: Boolean = color == Tok.Card,
+    color: Color = Tok.Surface,
+    border: Boolean = false,
     onClick: (() -> Unit)? = null,
-    padding: PaddingValues = PaddingValues(16.dp),
+    padding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var m = modifier.fillMaxWidth().clip(CardShape).background(color)
@@ -60,11 +62,11 @@ fun FlatCard(
 
 @Composable
 fun ListCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
-    FlatCard(modifier, padding = PaddingValues(0.dp), content = content)
+    FlatCard(modifier, padding = PaddingValues(vertical = 4.dp), content = content)
 
 @Composable
 fun RowDivider() {
-    Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(Tok.Line))
+    Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(1.dp).background(Tok.Line))
 }
 
 @Composable
@@ -78,12 +80,12 @@ fun ListRow(
     Row(
         Modifier.fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
             leading()
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = Tok.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -92,7 +94,7 @@ fun ListRow(
             }
         }
         if (trailing != null) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             trailing()
         }
     }
@@ -107,17 +109,18 @@ fun PillButton(
     primary: Boolean = true,
     container: Color? = null,
     content: Color? = null,
+    large: Boolean = false,
 ) {
-    val bg = container ?: if (primary) Tok.Blue else Tok.Card
+    val bg = container ?: if (primary) Tok.Ink else Tok.Surface
     val fg = content ?: if (primary) Color.White else Tok.Ink
-    var m = modifier.clip(CircleShape).background(bg)
-    if (!primary && container == null) m = m.border(1.dp, Tok.Line, CircleShape)
     Row(
-        m.clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier.clip(CircleShape).background(bg).clickable(onClick = onClick)
+            .heightIn(min = if (large) 56.dp else 44.dp)
+            .padding(horizontal = 20.dp, vertical = if (large) 16.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(18.dp))
+        if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(20.dp))
         Text(text, style = MaterialTheme.typography.labelLarge, color = fg)
     }
 }
@@ -127,20 +130,29 @@ fun Tag(text: String, bg: Color, fg: Color, modifier: Modifier = Modifier) {
     Text(
         text, style = MaterialTheme.typography.labelMedium, color = fg,
         maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = modifier.clip(CircleShape).background(bg).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = modifier.clip(CircleShape).background(bg).padding(horizontal = 12.dp, vertical = 5.dp),
     )
 }
 
 @Composable
-fun StatusChip(text: String, tone: Tone, modifier: Modifier = Modifier) = Tag(text, tone.soft, tone.ink, modifier)
+fun StatusChip(text: String, tone: Tone, modifier: Modifier = Modifier) = Tag(text, tone.strong, Tok.Ink, modifier)
 
 @Composable
-fun ChoiceChip(text: String, selected: Boolean, color: Color = Tok.BlueSoft, onClick: () -> Unit) {
-    var m = Modifier.clip(CircleShape).background(if (selected) color else Tok.Card)
-    if (!selected) m = m.border(1.dp, Tok.Line, CircleShape)
+fun CountBadge(text: String) {
+    Box(
+        Modifier.defaultMinSize(minWidth = 28.dp, minHeight = 28.dp).clip(CircleShape).background(Tok.Ink)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, style = MaterialTheme.typography.labelLarge, color = Color.White) }
+}
+
+@Composable
+fun ChoiceChip(text: String, selected: Boolean, color: Color = Tok.Ink, onClick: () -> Unit) {
+    val fg = if (selected && color == Tok.Ink) Color.White else Tok.Ink
     Text(
-        text, style = MaterialTheme.typography.labelLarge, color = Tok.Ink, maxLines = 1,
-        modifier = m.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        text, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1,
+        modifier = Modifier.clip(CircleShape).background(if (selected) color else Tok.Surface)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
     )
 }
 
@@ -150,21 +162,21 @@ fun initials(s: String) = s.split(" ")
     .ifBlank { "MK" }
 
 @Composable
-fun Avatar(name: String, size: Dp = 40.dp) {
-    Box(Modifier.size(size).clip(CircleShape).background(Tok.CardMuted), contentAlignment = Alignment.Center) {
-        Text(initials(name), style = MaterialTheme.typography.labelLarge, color = Tok.Ink2)
+fun Avatar(name: String, size: Dp = 40.dp, bg: Color = Tok.Card) {
+    Box(Modifier.size(size).clip(CircleShape).background(bg), contentAlignment = Alignment.Center) {
+        Text(initials(name), style = MaterialTheme.typography.labelLarge, color = Tok.Ink)
     }
 }
 
 @Composable
 fun SectionTitle(text: String, trailing: String? = null, action: String? = null, onAction: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        if (trailing != null) StatusChip(trailing, Tone.Neutral)
+        if (trailing != null) CountBadge(trailing)
         if (action != null && onAction != null) {
             Text(
-                action, style = MaterialTheme.typography.labelLarge, color = Tok.Blue,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onAction).padding(horizontal = 8.dp, vertical = 4.dp),
+                action, style = MaterialTheme.typography.labelLarge, color = Tok.Ink,
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onAction).padding(horizontal = 10.dp, vertical = 8.dp),
             )
         }
     }
@@ -177,16 +189,34 @@ fun ScreenTitle(title: String, subtitle: String? = null, actions: @Composable Ro
             Text(title, style = MaterialTheme.typography.displayLarge)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3)
         }
-        actions()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
     }
 }
 
 @Composable
-fun CircleIconButton(icon: ImageVector, description: String, onClick: () -> Unit, tint: Color = Tok.Ink) {
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).background(Tok.Card).border(1.dp, Tok.Line, CircleShape).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) { Icon(icon, description, tint = tint, modifier = Modifier.size(22.dp)) }
+fun CircleIconButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    tint: Color = Tok.Ink,
+    bg: Color = Tok.Surface,
+    badge: Int = 0,
+) {
+    Box {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(bg).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, description, tint = tint, modifier = Modifier.size(22.dp)) }
+        if (badge > 0) {
+            Text(
+                if (badge > 99) "99+" else "$badge",
+                style = MaterialTheme.typography.labelMedium, color = Color.White,
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-4).dp)
+                    .clip(CircleShape).background(Tok.Ink).border(2.dp, Tok.Paper, CircleShape)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            )
+        }
+    }
 }
 
 @Composable
@@ -199,18 +229,18 @@ fun <T> Segmented(
 ) {
     Row(
         modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier)
-            .clip(CircleShape).background(Tok.CardMuted).padding(4.dp),
+            .clip(CircleShape).background(Tok.Surface).padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEach { (value, label) ->
             val sel = value == selected
             Text(
-                label, style = MaterialTheme.typography.labelLarge, color = if (sel) Tok.Ink else Tok.Ink2,
+                label, style = MaterialTheme.typography.labelLarge, color = if (sel) Color.White else Tok.Ink2,
                 maxLines = 1, textAlign = TextAlign.Center,
                 modifier = (if (fill) Modifier.weight(1f) else Modifier)
-                    .clip(CircleShape).background(if (sel) Tok.Card else Color.Transparent)
+                    .clip(CircleShape).background(if (sel) Tok.Ink else Color.Transparent)
                     .clickable { onSelect(value) }
-                    .padding(horizontal = if (fill) 6.dp else 16.dp, vertical = 8.dp),
+                    .padding(horizontal = if (fill) 6.dp else 20.dp, vertical = 10.dp),
             )
         }
     }
@@ -219,8 +249,7 @@ fun <T> Segmented(
 @Composable
 fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String) {
     Row(
-        Modifier.fillMaxWidth().clip(CircleShape).background(Tok.Card).border(1.dp, Tok.Line, CircleShape)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().clip(CircleShape).background(Tok.Surface).padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Search, null, tint = Tok.Ink3, modifier = Modifier.size(20.dp))
@@ -228,7 +257,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String) 
         BasicTextField(
             value = value, onValueChange = onChange, singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = Tok.Ink),
-            cursorBrush = SolidColor(Tok.Blue),
+            cursorBrush = SolidColor(Tok.Ink),
             modifier = Modifier.weight(1f),
             decorationBox = { inner ->
                 Box {
@@ -242,8 +271,20 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String) 
 
 @Composable
 fun EmptyNote(text: String) {
-    FlatCard(color = Tok.CardMuted) {
+    FlatCard(color = Tok.Surface) {
         Text(text, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
+    }
+}
+
+/** Momen "puncak" (Peak-End): dibuat jelas dan menyenangkan. */
+@Composable
+fun CelebrateCard(text: String) {
+    FlatCard(color = Tok.Green) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Ink, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(text, style = MaterialTheme.typography.titleMedium)
+        }
     }
 }
 
@@ -257,38 +298,34 @@ fun shortLeft(from: ZonedDateTime, to: ZonedDateTime): String {
 }
 
 enum class Tab(val label: String, val icon: ImageVector) {
-    Beranda("Beranda", Icons.Outlined.Home),
+    Beranda("Beranda", Icons.Outlined.WbSunny),
     Agenda("Agenda", Icons.Outlined.CalendarMonth),
     Tugas("Tugas", Icons.Outlined.TaskAlt),
     Materi("Materi", Icons.Outlined.Book),
-    Notif("Notif", Icons.Outlined.Notifications),
 }
 
+/** Pill hitam mengambang (ref "Today"); tombol AI pink di tengah supaya paling mudah dijangkau & dikenali. */
 @Composable
-fun BottomBar(current: Tab, badge: Int, onSelect: (Tab) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Tok.Card)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Tok.Line))
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp)) {
-            Tab.entries.forEach { tab ->
-                val sel = tab == current
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { onSelect(tab) }.padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box {
-                        Icon(tab.icon, null, tint = if (sel) Tok.Blue else Tok.Ink3)
-                        if (tab == Tab.Notif && badge > 0) {
-                            Text(
-                                if (badge > 99) "99+" else "$badge",
-                                style = MaterialTheme.typography.labelMedium, color = Color.White,
-                                modifier = Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-6).dp)
-                                    .clip(CircleShape).background(Tok.Pink).padding(horizontal = 5.dp),
-                            )
-                        }
-                    }
-                    Text(tab.label, style = MaterialTheme.typography.labelMedium, color = if (sel) Tok.Blue else Tok.Ink3)
-                }
+fun FloatingNav(current: Tab, onSelect: (Tab) -> Unit, onAi: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.clip(CircleShape).background(Tok.Ink).padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Tab.entries.forEachIndexed { i, tab ->
+            if (i == 2) {
+                Box(
+                    Modifier.size(56.dp).clip(CircleShape).background(Tok.Pink).clickable(onClick = onAi),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Rounded.AutoAwesome, "Asisten AI", tint = Tok.Ink, modifier = Modifier.size(26.dp)) }
             }
+            val sel = tab == current
+            Box(
+                Modifier.size(52.dp).clip(CircleShape)
+                    .background(if (sel) Tok.Card else Color.Transparent)
+                    .clickable { onSelect(tab) },
+                contentAlignment = Alignment.Center,
+            ) { Icon(tab.icon, tab.label, tint = if (sel) Tok.Ink else Tok.OnInkMuted) }
         }
     }
 }

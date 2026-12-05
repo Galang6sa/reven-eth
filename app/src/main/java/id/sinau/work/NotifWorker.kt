@@ -5,11 +5,13 @@ import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -19,26 +21,43 @@ import id.sinau.container
 import id.sinau.data.AuthExpired
 import id.sinau.data.Course
 import id.sinau.data.Notif
+import id.sinau.data.PresensiStatus
 import id.sinau.data.Repository
 import id.sinau.data.Task
+import id.sinau.system.CalendarSync
+import id.sinau.system.Launch
+import id.sinau.system.PresensiTileService
+import id.sinau.system.SinauWidget
+import id.sinau.system.snapshot
 import id.sinau.ui.classesOn
 import java.time.Duration
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
-/** Tiap ±15 menit: notif ETHOL, pengingat deadline, dan rencana cek presensi untuk kuliah hari ini. */
+/**
+ * Tiap ±15 menit: notif ETHOL, pengingat deadline, cek presensi untuk kuliah hari ini,
+ * sinkron penuh ringan tiap 6 jam, kalender sekali sehari, dan perbarui widget.
+ */
 class NotifWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
-        val c = applicationContext.container
+        val ctx = applicationContext
+        val c = ctx.container
         if (!c.cookies.hasSession()) return Result.success()
         val now = ZonedDateTime.now(WIB)
         return try {
-            if (now.hour >= 6) c.repo.syncNotifs().forEach { Notifs.show(applicationContext, it) }
-            Reminders.run(applicationContext, c.repo, now)
-            PresensiWatch.run(applicationContext, c.repo, now)
+            if (now.hour in 6..22 && BgSync.due(ctx)) {
+                runCatching { c.repo.syncAll(); BgSync.mark(ctx) }
+            }
+            if (now.hour >= 6) c.repo.syncNotifs().forEach { Notifs.show(ctx, it) }
+            Reminders.run(ctx, c.repo, now)
+            PresensiWatch.run(ctx, c.repo, now)
+            if (CalendarSync.isEnabled(ctx) && CalendarSync.hasPermission(ctx) && CalendarSync.due(ctx)) {
+                runCatching { CalendarSync.sync(ctx, c.repo.snapshot()) }
+            }
+            runCatching { SinauWidget.refresh(ctx) }
             Result.success()
         } catch (e: AuthExpired) {
-            Notifs.loginNeeded(applicationContext)
+            Notifs.loginNeeded(ctx)
             Result.success()
         } catch (e: Exception) {
             Result.retry()
@@ -56,13 +75,21 @@ class NotifWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
     }
 }
 
+/** Sinkron penuh di latar maksimal tiap 6 jam, supaya widget/pengingat tetap segar walau app jarang dibuka. */
+private object BgSync {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("sinau_bg", Context.MODE_PRIVATE)
+    fun due(ctx: Context) = System.currentTimeMillis() - prefs(ctx).getLong("full", 0L) > 6 * 3_600_000L
+    fun mark(ctx: Context) = prefs(ctx).edit().putLong("full", System.currentTimeMillis()).apply()
+}
+
 class PresensiCheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val c = applicationContext.container
         if (!c.cookies.hasSession()) return Result.success()
         val id = inputData.getInt("courseId", 0)
+        val end = inputData.getLong("end", 0L)
         val course = c.repo.courseList().firstOrNull { it.id == id } ?: return Result.success()
-        runCatching { PresensiWatch.check(applicationContext, c.repo, course) }
+        runCatching { PresensiWatch.check(applicationContext, c.repo, course, end) }
         return Result.success()
     }
 }
@@ -70,18 +97,30 @@ class PresensiCheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWor
 object PresensiWatch {
     private val offsets = listOf(3L, 8L, 15L, 25L, 40L)
 
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("sinau_presensi", Context.MODE_PRIVATE)
+
+    /** Matkul yang presensinya sedang terbuka (dibaca widget & tile). */
+    fun openCourse(ctx: Context): Int? {
+        val p = prefs(ctx)
+        if (p.getLong("until", 0L) < System.currentTimeMillis()) return null
+        return p.getInt("id", -1).takeIf { it > 0 }
+    }
+
+    fun openCourseName(ctx: Context): String? = if (openCourse(ctx) != null) prefs(ctx).getString("name", null) else null
+
     suspend fun run(ctx: Context, repo: Repository, now: ZonedDateTime) {
         val courses = repo.courseList().associateBy { it.id }
         val today = classesOn(now.toLocalDate(), repo.slotList(), courses)
         val wm = WorkManager.getInstance(ctx)
         for (cls in today) {
-            if (!now.isBefore(cls.start) && now.isBefore(cls.end)) runCatching { check(ctx, repo, cls.course) }
+            val end = cls.end.toInstant().toEpochMilli()
+            if (!now.isBefore(cls.start) && now.isBefore(cls.end)) runCatching { check(ctx, repo, cls.course, end) }
             for (m in offsets) {
                 val at = cls.start.plusMinutes(m)
                 if (!at.isAfter(now) || !at.isBefore(cls.end)) continue
                 val req = OneTimeWorkRequestBuilder<PresensiCheckWorker>()
                     .setInitialDelay(Duration.between(now, at).toMillis(), TimeUnit.MILLISECONDS)
-                    .setInputData(workDataOf("courseId" to cls.course.id))
+                    .setInputData(workDataOf("courseId" to cls.course.id, "end" to end))
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build()
                 wm.enqueueUniqueWork("presensi-${cls.course.id}-${now.toLocalDate()}-$m", ExistingWorkPolicy.KEEP, req)
@@ -89,9 +128,27 @@ object PresensiWatch {
         }
     }
 
-    suspend fun check(ctx: Context, repo: Repository, course: Course) {
+    suspend fun check(ctx: Context, repo: Repository, course: Course, classEnd: Long) {
         val s = repo.presensiStatus(course)
+        val changed = store(ctx, course, s, classEnd)
         if (s.open && !s.attended && s.key != null && repo.firstTime("presensi-${s.key}")) Notifs.presensi(ctx, course)
+        if (changed) {
+            runCatching { TileService.requestListeningState(ctx, ComponentName(ctx, PresensiTileService::class.java)) }
+            runCatching { SinauWidget.refresh(ctx) }
+        }
+    }
+
+    /** Simpan status terbuka untuk widget & tile; mengembalikan true bila status berubah. */
+    private fun store(ctx: Context, course: Course, s: PresensiStatus, until: Long): Boolean {
+        val p = prefs(ctx)
+        val wasOpen = p.getInt("id", -1) == course.id && p.getLong("until", 0L) > System.currentTimeMillis()
+        val isOpen = s.open && !s.attended
+        when {
+            isOpen -> p.edit().putInt("id", course.id).putString("name", course.nama)
+                .putLong("until", if (until > 0) until else System.currentTimeMillis() + 3_600_000L).apply()
+            wasOpen -> p.edit().clear().apply()
+        }
+        return isOpen != wasOpen
     }
 }
 
@@ -130,11 +187,6 @@ object Notifs {
         ).forEach(nm::createNotificationChannel)
     }
 
-    private fun appIntent(ctx: Context, req: Int): PendingIntent? =
-        ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            ?.let { PendingIntent.getActivity(ctx, req, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
-
     fun show(ctx: Context, n: Notif) {
         val (channel, title) = when (n.code) {
             "PRESENSI-KULIAH" -> PRESENSI to "Presensi dibuka"
@@ -151,7 +203,7 @@ object Notifs {
                 .setContentTitle(title)
                 .setContentText(n.text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
-                .setContentIntent(appIntent(ctx, n.id.hashCode()))
+                .setContentIntent(Launch.pending(ctx, "notif", n.id.hashCode()))
                 .setAutoCancel(true),
         )
     }
@@ -169,7 +221,7 @@ object Notifs {
                 .setContentTitle("Presensi dibuka")
                 .setContentText(course.nama)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setContentIntent(appIntent(ctx, course.id))
+                .setContentIntent(Launch.pending(ctx, "presensi", course.id))
                 .addAction(0, "Buka presensi", web)
                 .setAutoCancel(true),
         )
@@ -182,7 +234,7 @@ object Notifs {
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("Deadline $label")
                 .setContentText(listOfNotNull(t.title, course?.nama).joinToString(" · "))
-                .setContentIntent(appIntent(ctx, 100_000 + t.id))
+                .setContentIntent(Launch.pending(ctx, "home", 100_000 + t.id))
                 .setAutoCancel(true),
         )
     }
@@ -194,7 +246,7 @@ object Notifs {
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("Login ETHOL lagi")
                 .setContentText("Sesi habis. Buka Sinau untuk masuk ulang.")
-                .setContentIntent(appIntent(ctx, 1))
+                .setContentIntent(Launch.pending(ctx, "home", 1))
                 .setOnlyAlertOnce(true)
                 .setAutoCancel(true),
         )
