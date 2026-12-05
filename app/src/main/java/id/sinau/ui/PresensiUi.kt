@@ -45,9 +45,9 @@ fun PresensiButton(vm: AppViewModel, course: Course, key: String?, modifier: Mod
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
     ) {
-        if (mine) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-        else Icon(Icons.Rounded.HowToReg, null, tint = Color.White, modifier = Modifier.size(22.dp))
-        Text(if (mine) "Mengirim presensi…" else "Presensi sekarang", style = MaterialTheme.typography.labelLarge, color = Color.White)
+        if (mine) CircularProgressIndicator(Modifier.size(20.dp), color = Tok.OnInk, strokeWidth = 2.dp)
+        else Icon(Icons.Rounded.HowToReg, null, tint = Tok.OnInk, modifier = Modifier.size(22.dp))
+        Text(if (mine) "Mengirim presensi…" else "Presensi sekarang", style = MaterialTheme.typography.labelLarge, color = Tok.OnInk)
     }
 }
 
@@ -58,7 +58,7 @@ fun PenggantiCard(vm: AppViewModel, course: Course, key: String?) {
     FlatCard(color = Tok.Green, padding = PaddingValues(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Tag("PRESENSI DIBUKA · DI LUAR JADWAL", Tok.Ink, Color.White)
+                Tag("PRESENSI DIBUKA · DI LUAR JADWAL", Tok.Ink, Tok.OnInk)
                 Spacer(Modifier.height(12.dp))
                 Text(course.nama, style = MaterialTheme.typography.headlineSmall)
                 Text("Kemungkinan kuliah pengganti", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)

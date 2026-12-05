@@ -133,7 +133,7 @@ fun PillButton(
     large: Boolean = false,
 ) {
     val bg = container ?: if (primary) Tok.Ink else Tok.Surface
-    val fg = content ?: if (primary) Color.White else Tok.Ink
+    val fg = content ?: if (primary) Tok.OnInk else Tok.Ink
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.94f else 1f, spring(stiffness = 700f), label = "tombol")
@@ -168,12 +168,12 @@ fun CountBadge(text: String) {
         Modifier.defaultMinSize(minWidth = 28.dp, minHeight = 28.dp).clip(CircleShape).background(Tok.Ink)
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = MaterialTheme.typography.labelLarge, color = Color.White) }
+    ) { Text(text, style = MaterialTheme.typography.labelLarge, color = Tok.OnInk) }
 }
 
 @Composable
 fun ChoiceChip(text: String, selected: Boolean, color: Color = Tok.Ink, onClick: () -> Unit) {
-    val fg = if (selected && color == Tok.Ink) Color.White else Tok.Ink
+    val fg = if (selected && color == Tok.Ink) Tok.OnInk else Tok.Ink
     Text(
         text, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1,
         modifier = Modifier.clip(CircleShape).background(if (selected) color else Tok.Surface)
@@ -235,7 +235,7 @@ fun CircleIconButton(
         if (badge > 0) {
             Text(
                 if (badge > 99) "99+" else "$badge",
-                style = MaterialTheme.typography.labelMedium, color = Color.White,
+                style = MaterialTheme.typography.labelMedium, color = Tok.OnInk,
                 modifier = Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-4).dp)
                     .clip(CircleShape).background(Tok.Ink).border(2.dp, Tok.Paper, CircleShape)
                     .padding(horizontal = 6.dp, vertical = 1.dp),
@@ -260,7 +260,7 @@ fun <T> Segmented(
         options.forEach { (value, label) ->
             val sel = value == selected
             Text(
-                label, style = MaterialTheme.typography.labelLarge, color = if (sel) Color.White else Tok.Ink2,
+                label, style = MaterialTheme.typography.labelLarge, color = if (sel) Tok.OnInk else Tok.Ink2,
                 maxLines = 1, textAlign = TextAlign.Center,
                 modifier = (if (fill) Modifier.weight(1f) else Modifier)
                     .clip(CircleShape).background(if (sel) Tok.Ink else Color.Transparent)
@@ -354,7 +354,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
 @Composable
 fun FloatingNav(current: Tab, onSelect: (Tab) -> Unit, onAi: () -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier.clip(CircleShape).background(Tok.Ink).padding(6.dp),
+        modifier.clip(CircleShape).background(Tok.Anchor).padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -367,8 +367,8 @@ fun FloatingNav(current: Tab, onSelect: (Tab) -> Unit, onAi: () -> Unit, modifie
             }
             val sel = tab == current
             // Pindah tab: latar putih & warna ikon bergeser halus, bukan lompat.
-            val chip by animateColorAsState(if (sel) Tok.Card else Tok.Ink, label = "tab")
-            val tint by animateColorAsState(if (sel) Tok.Ink else Tok.OnInkMuted, label = "ikon")
+            val chip by animateColorAsState(if (sel) Tok.OnAnchor else Tok.Anchor, label = "tab")
+            val tint by animateColorAsState(if (sel) Tok.Anchor else Tok.OnAnchorMuted, label = "ikon")
             Box(
                 Modifier.size(52.dp).clip(CircleShape)
                     .background(chip)

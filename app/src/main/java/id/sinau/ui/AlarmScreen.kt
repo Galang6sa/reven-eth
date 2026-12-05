@@ -66,17 +66,17 @@ fun AlarmScreen(vm: AppViewModel, nav: Nav) {
 
         item {
             val next = plan.firstOrNull()
-            FlatCard(color = Tok.Ink, padding = PaddingValues(22.dp)) {
+            FlatCard(color = Tok.Anchor, padding = PaddingValues(22.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Alarm berikutnya", style = MaterialTheme.typography.labelLarge, color = Tok.OnInkMuted)
+                        Text("Alarm berikutnya", style = MaterialTheme.typography.labelLarge, color = Tok.OnAnchorMuted)
                         Spacer(Modifier.height(6.dp))
                         if (next == null) {
-                            Text("Belum ada", style = MaterialTheme.typography.headlineSmall, color = Color.White)
-                            Text("Nyalakan salah satu di bawah.", style = MaterialTheme.typography.bodyMedium, color = Tok.OnInkMuted)
+                            Text("Belum ada", style = MaterialTheme.typography.headlineSmall, color = Tok.OnAnchor)
+                            Text("Nyalakan salah satu di bawah.", style = MaterialTheme.typography.bodyMedium, color = Tok.OnAnchorMuted)
                         } else {
-                            Text(Alarms.describe(next, now), style = MaterialTheme.typography.headlineSmall, color = Color.White)
-                            Text(next.title, style = MaterialTheme.typography.bodyMedium, color = Tok.OnInkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(Alarms.describe(next, now), style = MaterialTheme.typography.headlineSmall, color = Tok.OnAnchor)
+                            Text(next.title, style = MaterialTheme.typography.bodyMedium, color = Tok.OnAnchorMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Box(Modifier.size(76.dp).clip(CircleShape).background(Tok.Pink), contentAlignment = Alignment.Center) {
@@ -231,7 +231,7 @@ private fun InkSwitch(checked: Boolean, onChange: (Boolean) -> Unit) {
     Switch(
         checked = checked, onCheckedChange = onChange,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.White, checkedTrackColor = Tok.Ink,
+            checkedThumbColor = Tok.OnInk, checkedTrackColor = Tok.Ink,
             uncheckedThumbColor = Tok.Ink3, uncheckedTrackColor = Tok.CardMuted,
             uncheckedBorderColor = Color.Transparent,
         ),

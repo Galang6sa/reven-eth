@@ -1,6 +1,7 @@
 package id.sinau.ui
 
 import android.widget.Toast
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
@@ -41,10 +42,11 @@ sealed interface Route {
     data class Editor(val noteId: Long?, val courseId: Int?) : Route
     data class ExamPage(val id: Int) : Route
     data object Alarms : Route
+    data object Kehadiran : Route
 }
 
 class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
-    fun course(id: Int, tab: CourseTab = CourseTab.Materi) = push(Route.CoursePage(id, tab))
+    fun course(id: Int, tab: CourseTab = CourseTab.Ringkasan) = push(Route.CoursePage(id, tab))
     fun task(id: Int) = push(Route.TaskDetail(id))
     fun pdf(path: String, title: String) = push(Route.Pdf(path, title))
     fun notes() = push(Route.Notes)
@@ -54,6 +56,7 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun editor(noteId: Long?, courseId: Int?) = push(Route.Editor(noteId, courseId))
     fun exam(id: Int) = push(Route.ExamPage(id))
     fun alarms() = push(Route.Alarms)
+    fun kehadiran() = push(Route.Kehadiran)
 }
 
 /** Tujuan yang diminta dari luar app (widget, tile, notifikasi). Diisi oleh MainActivity. */
@@ -129,6 +132,7 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
             l.startsWith("task:") -> l.substringAfter(':').toIntOrNull()?.let { nav.task(it) }
             l.startsWith("exam:") -> l.substringAfter(':').toIntOrNull()?.let { nav.exam(it) }
             l == "alarms" -> nav.alarms()
+            l == "kehadiran" -> nav.kehadiran()
         }
         if (l != null) DeepLinks.target.value = null
     }
@@ -151,8 +155,11 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
             },
             label = "layar",
         ) { (top, _) ->
-            Box(Modifier.fillMaxSize().background(Tok.Paper)) {
-                ShellContent(top, tab, { tab = it }, vm, nav, onLogout, reduced)
+            // Tiap layar mencatat kapan ia mulai tampil, untuk animasi "muncul bergantian".
+            CompositionLocalProvider(LocalScreenStart provides remember { SystemClock.uptimeMillis() }) {
+                Box(Modifier.fillMaxSize().background(Tok.Paper)) {
+                    ShellContent(top, tab, { tab = it }, vm, nav, onLogout, reduced)
+                }
             }
         }
         kontrak?.let { p -> KontrakDialog(p, onAgree = { vm.agreeKontrak() }, onDismiss = { vm.dismissKontrak() }) }
@@ -180,11 +187,13 @@ private fun BoxScope.ShellContent(
                 },
                 label = "tab",
             ) { t ->
+                CompositionLocalProvider(LocalScreenStart provides remember { SystemClock.uptimeMillis() }) {
                 when (t) {
                     Tab.Beranda -> HomeScreen(vm, nav, setTab)
                     Tab.Agenda -> AgendaScreen(vm, nav)
                     Tab.Tugas -> TugasScreen(vm, nav)
                     Tab.Materi -> MateriScreen(vm, nav)
+                }
                 }
             }
             FloatingNav(
@@ -204,5 +213,6 @@ private fun BoxScope.ShellContent(
         is Route.Editor -> key(top) { NoteEditorScreen(vm, top.noteId, top.courseId, onClose = nav.pop) }
         is Route.ExamPage -> key(top) { ExamScreen(vm, nav, top.id) }
         Route.Alarms -> AlarmScreen(vm, nav)
+        Route.Kehadiran -> KehadiranScreen(vm, nav)
     }
 }

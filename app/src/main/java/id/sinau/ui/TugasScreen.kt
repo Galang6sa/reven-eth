@@ -95,7 +95,7 @@ fun TaskStack(list: List<Task>, d: AppData, now: ZonedDateTime, onOpen: (Task) -
                         t.submittedAt != null -> Box(
                             Modifier.size(30.dp).clip(CircleShape).background(Tok.Ink),
                             contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Rounded.Check, "Terkumpul", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                        ) { Icon(Icons.Rounded.Check, "Terkumpul", tint = Tok.OnInk, modifier = Modifier.size(18.dp)) }
                         else -> Box(Modifier.size(30.dp).border(2.dp, Tok.Ink, CircleShape))
                     }
                 }
@@ -254,7 +254,7 @@ fun TaskDetailScreen(vm: AppViewModel, nav: Nav, taskId: Int) {
                 }
                 t.grade?.let {
                     Spacer(Modifier.height(12.dp))
-                    Tag("Nilai ${it.roundToInt()}", Tok.Ink, Color.White)
+                    Tag("Nilai ${it.roundToInt()}", Tok.Ink, Tok.OnInk)
                 }
             }
         }

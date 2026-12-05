@@ -9,12 +9,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -25,11 +29,38 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import id.sinau.data.Materi
 import id.sinau.data.Session
 import id.sinau.data.Task
 import kotlin.math.roundToInt
 
-enum class CourseTab(val label: String) { Materi("Materi"), Tugas("Tugas"), Presensi("Presensi"), Catatan("Catatan") }
+enum class CourseTab(val label: String) {
+    Ringkasan("Ringkasan"), Materi("Materi"), Tugas("Tugas"), Presensi("Presensi"), Catatan("Catatan")
+}
+
+private const val DAY_MS = 86_400_000L
+
+/**
+ * Materi dikelompokkan per pertemuan: tanggal unggah dicocokkan dengan tanggal sesi presensi matkul itu.
+ * Tanpa data sesi → per pekan. Tanpa tanggal sama sekali → satu daftar.
+ */
+private fun groupMateri(files: List<Materi>, sessions: List<Session>): List<Pair<String, List<Materi>>> {
+    if (files.none { it.date != null }) return listOf("" to files)
+    val times = sessions.map { it.time }.sorted()
+    return files.sortedByDescending { it.date ?: 0L }.groupBy { m ->
+        val dt = m.date
+        if (dt == null) {
+            "Tanpa tanggal"
+        } else {
+            val day = at(dt).toLocalDate()
+            val n = times.count { it <= dt + DAY_MS / 2 }
+            if (times.isNotEmpty() && n > 0) "Pertemuan $n" else {
+                val monday = day.minusDays((day.dayOfWeek.value - 1).toLong())
+                "Pekan ${dateLabel(monday)}"
+            }
+        }
+    }.toList()
+}
 
 @Composable
 fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) {
@@ -40,6 +71,8 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
     val materi by vm.materi.collectAsStateWithLifecycle()
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(initial) }
+    var styling by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     var contact by remember { mutableStateOf<Pair<String?, String?>>(null to null) }
     val c = d.byId[courseId]
     LaunchedEffect(courseId, c != null) {
@@ -54,16 +87,21 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
         return
     }
     val sessions = d.sessionsByCourse[courseId].orEmpty()
-    val pct = attendanceOf(sessions).pct
-    // Warna hero = status kehadiran (Similarity): hijau aman, pink di bawah batas, biru belum ada data.
-    val hero = when {
-        pct == null -> Tok.Blue
-        pct < MIN_ATTENDANCE -> Tok.Pink
-        else -> Tok.Green
-    }
+    // Warna hero = warna folder matkul (bisa diatur); status kehadiran ada di tab Ringkasan & Presensi.
+    val hero = CourseStyle.color(c).color
     val tasks = remember(d) { d.tasks.filter { it.courseId == courseId }.sortedByDescending { it.deadline ?: 0L } }
     val files = remember(materi) { materi.filter { it.courseId == courseId } }
     val courseNotes = remember(notes) { notes.filter { it.courseId == courseId } }
+    val nowMs = now.toInstant().toEpochMilli()
+    val pending = remember(d, now) {
+        tasks.filter { t ->
+            val dl = t.deadline
+            t.submittedAt == null && t.grade == null && dl != null && dl > nowMs - 7 * DAY_MS
+        }.sortedBy { it.deadline }
+    }
+    val groups = remember(files, sessions, query) {
+        groupMateri(if (query.isBlank()) files else files.filter { it.title.contains(query, ignoreCase = true) }, sessions)
+    }
     val next = remember(d, now) { nextClassOf(courseId, d, now) }
     val info = listOfNotNull(
         c.kelas.ifBlank { null },
@@ -75,9 +113,26 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item { CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop)
+                Spacer(Modifier.weight(1f))
+                val pinned = CourseStyle.pinned(c)
+                CircleIconButton(
+                    if (pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                    if (pinned) "Lepas sematan" else "Sematkan folder",
+                    { CourseStyle.setPinned(ctx, c, !pinned) },
+                )
+                Spacer(Modifier.width(8.dp))
+                CircleIconButton(Icons.Rounded.Palette, "Atur tampilan folder", { styling = true })
+            }
+        }
         item {
             FlatCard(color = hero, padding = PaddingValues(22.dp)) {
+                Box(Modifier.size(44.dp).clip(CircleShape).background(Tok.Card), contentAlignment = Alignment.Center) {
+                    Icon(CourseStyle.icon(c).icon, null, tint = Tok.Ink, modifier = Modifier.size(24.dp))
+                }
+                Spacer(Modifier.height(12.dp))
                 Text(c.nama, style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(c.dosen, style = MaterialTheme.typography.bodyLarge)
@@ -104,17 +159,32 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
                 onClick = { nav.ai("Apa yang perlu aku perhatikan di matkul ${c.nama}? Cek tugas, kehadiran, dan materi terbarunya.") },
             )
         }
-        item { Segmented(CourseTab.entries.map { it to it.label }, tab, fill = true) { tab = it } }
+        item {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                Segmented(CourseTab.entries.map { it to it.label }, tab) { tab = it }
+            }
+        }
         when (tab) {
+            CourseTab.Ringkasan -> overviewItems(
+                vm, nav, c, d, now, next, sessions, pending, files, courseNotes,
+                onTab = { tab = it },
+            )
             CourseTab.Materi ->
                 if (files.isEmpty()) {
-                    item { EmptyNote("Belum ada materi. Tarik ulang dari tab Materi.") }
+                    item { MascotNote("Belum ada materi di matkul ini. Tarik ulang dari tab Materi.", Pose.Baca) }
                 } else {
-                    item {
-                        ListCard {
-                            files.forEachIndexed { i, m ->
-                                if (i > 0) RowDivider()
-                                FileRow(m.title, m.date?.let { dateLabel(at(it).toLocalDate()) }, m.url, "materi/$courseId", vm, nav)
+                    if (files.size > 6) item { SearchField(query, { query = it }, "Cari di materi ${c.nama}…") }
+                    if (groups.all { it.second.isEmpty() }) item { EmptyNote("Tidak ada materi yang cocok.") }
+                    groups.forEachIndexed { gi, (label, list) ->
+                        if (list.isNotEmpty()) {
+                            if (label.isNotBlank()) item(key = "g$label") { SectionTitle(label, list.size.toString()) }
+                            item(key = "l$label") {
+                                ListCard(Modifier.appear(gi)) {
+                                    list.forEachIndexed { i, m ->
+                                        if (i > 0) RowDivider()
+                                        FileRow(m.title, m.date?.let { dateLabel(at(it).toLocalDate()) }, m.url, "materi/$courseId", vm, nav)
+                                    }
+                                }
                             }
                         }
                     }
@@ -122,17 +192,18 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
             CourseTab.Tugas -> {
                 val graded = tasks.filter { it.grade != null }.sortedBy { it.deadline ?: 0L }.takeLast(8)
                 if (graded.size >= 2) item { GradeChart(graded) }
-                if (tasks.isEmpty()) item { EmptyNote("Belum ada tugas.") }
+                if (tasks.isEmpty()) item { MascotNote("Belum ada tugas di matkul ini.", Pose.Senang) }
                 else item { TaskStack(tasks, d, now) { nav.task(it.id) } }
             }
             CourseTab.Presensi -> item { AttendanceDetail(sessions, syncing) { vm.refreshAttendance(courseId) } }
             CourseTab.Catatan -> {
                 item { PillButton("Catatan baru", onClick = { nav.editor(null, courseId) }, icon = Icons.Rounded.Edit) }
-                if (courseNotes.isEmpty()) item { EmptyNote("Belum ada catatan untuk matkul ini.") }
+                if (courseNotes.isEmpty()) item { MascotNote("Belum ada catatan. Catatan yang ditulis saat jam kuliah ini otomatis masuk ke sini.", Pose.Mikir) }
                 else items(courseNotes, key = { it.id }) { n -> NoteCard(n, d, now) { nav.editor(n.id, null) } }
             }
         }
     }
+    if (styling) CourseStyleDialog(c, folderStats(c, d, materi)) { styling = false }
 }
 
 @Composable

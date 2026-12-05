@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -105,12 +106,14 @@ fun AgendaScreen(vm: AppViewModel, nav: Nav) {
         if (entries.isEmpty()) {
             item { MascotNote("Kosong. Waktu yang pas untuk nyicil tugas atau istirahat.", Pose.Tidur) }
         } else {
-            items(entries) { e ->
-                AgendaRow(e) {
-                    when {
-                        e.examId != null -> nav.exam(e.examId)
-                        e.taskId != null -> nav.task(e.taskId)
-                        e.courseId != null -> nav.course(e.courseId)
+            itemsIndexed(entries) { i, e ->
+                Box(Modifier.appear(i)) {
+                    AgendaRow(e) {
+                        when {
+                            e.examId != null -> nav.exam(e.examId)
+                            e.taskId != null -> nav.task(e.taskId)
+                            e.courseId != null -> nav.course(e.courseId)
+                        }
                     }
                 }
             }
@@ -150,7 +153,7 @@ private fun WeekStrip(selected: LocalDate, today: LocalDate, d: AppData, onSelec
                         Modifier.size(40.dp).clip(CircleShape).background(if (sel) Tok.Ink else loadColor(loads[i])),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (sel) Color.White else Tok.Ink)
+                        Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (sel) Tok.OnInk else Tok.Ink)
                     }
                 }
             }
@@ -201,7 +204,7 @@ private fun AgendaRow(e: AgendaEntry, onClick: () -> Unit) {
             Box(Modifier.padding(start = 2.dp).width(2.dp).weight(1f).background(Tok.Line))
         }
         FlatCard(Modifier.weight(1f), color = e.tone.strong, onClick = onClick) {
-            if (e.kind == Kind.Ujian) Tag(e.kind.label, Tok.Ink, Color.White) else Tag(e.kind.label, Tok.Card, Tok.Ink)
+            if (e.kind == Kind.Ujian) Tag(e.kind.label, Tok.Ink, Tok.OnInk) else Tag(e.kind.label, Tok.Card, Tok.Ink)
             Spacer(Modifier.height(8.dp))
             Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (e.subtitle.isNotBlank()) {

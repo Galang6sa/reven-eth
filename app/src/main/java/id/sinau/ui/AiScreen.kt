@@ -136,11 +136,11 @@ private fun Intro(
     onResume: (Long) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        FlatCard(color = Tok.Ink, padding = PaddingValues(22.dp)) {
+        FlatCard(color = Tok.Anchor, padding = PaddingValues(22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Tanya apa saja soal kuliahmu.", style = MaterialTheme.typography.headlineSmall,
-                    color = Color.White, modifier = Modifier.weight(1f),
+                    color = Tok.OnAnchor, modifier = Modifier.weight(1f),
                 )
                 Box(Modifier.size(76.dp).clip(CircleShape).background(Tok.Pink), contentAlignment = Alignment.Center) {
                     Blek(Pose.Mikir, 64.dp, on = Tok.Pink)
@@ -149,7 +149,7 @@ private fun Intro(
             Spacer(Modifier.height(6.dp))
             Text(
                 "Aku Blek. Aku membaca jadwal, tugas, presensi, catatan, dan isi file materimu di Sinau. Aku tidak bisa presensi atau mengumpulkan tugas untukmu.",
-                style = MaterialTheme.typography.bodyMedium, color = Tok.OnInkMuted,
+                style = MaterialTheme.typography.bodyMedium, color = Tok.OnAnchorMuted,
             )
             if (!ready) {
                 Spacer(Modifier.height(14.dp))
@@ -193,7 +193,7 @@ private fun Bubble(m: ChatMsg, onAccept: () -> Unit) {
         val shape = if (mine) RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp) else RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp)
         SelectionContainer {
             Text(
-                m.text, style = MaterialTheme.typography.bodyLarge, color = if (mine) Color.White else Tok.Ink,
+                m.text, style = MaterialTheme.typography.bodyLarge, color = if (mine) Tok.OnInk else Tok.Ink,
                 modifier = Modifier.widthIn(max = 320.dp).clip(shape)
                     .background(if (mine) Tok.Ink else Tok.Surface)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -223,7 +223,7 @@ private fun ProposalCard(blocks: List<StudyBlock>, added: Boolean, onAccept: () 
             }
         }
         Spacer(Modifier.height(10.dp))
-        if (added) Tag("Sudah di kalender ✓", Tok.Ink, Color.White)
+        if (added) Tag("Sudah di kalender ✓", Tok.Ink, Tok.OnInk)
         else PillButton("Tambah ke kalender", onClick = onAccept, icon = Icons.Outlined.CalendarMonth)
     }
 }
@@ -325,6 +325,6 @@ private fun InputBar(value: String, onChange: (String) -> Unit, enabled: Boolean
             Modifier.size(52.dp).clip(CircleShape).background(if (can) Tok.Ink else Tok.CardMuted)
                 .clickable(enabled = can, onClick = onSend),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Rounded.ArrowUpward, "Kirim", tint = if (can) Color.White else Tok.Ink3) }
+        ) { Icon(Icons.Rounded.ArrowUpward, "Kirim", tint = if (can) Tok.OnInk else Tok.Ink3) }
     }
 }

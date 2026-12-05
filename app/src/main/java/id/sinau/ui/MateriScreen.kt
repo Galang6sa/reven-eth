@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import id.sinau.data.Course
 import id.sinau.data.Materi
 import id.sinau.data.isDownloadable
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +46,11 @@ import java.io.File
 
 enum class MateriTab { Materi, Catatan }
 
-private val folderColors = listOf(Tok.Green, Tok.Blue, Tok.Pink)
+fun folderStats(c: Course, d: AppData, materi: List<Materi>) = FolderStats(
+    files = materi.count { it.courseId == c.id && it.url != null },
+    pending = d.tasks.count { it.courseId == c.id && it.submittedAt == null && it.grade == null && it.deadline != null },
+    pct = attendanceOf(d.sessionsByCourse[c.id].orEmpty()).pct,
+)
 
 fun latestMateri(all: List<Materi>, n: Int): List<Materi> {
     val files = all.filter { it.url != null }
@@ -105,24 +110,6 @@ fun FileRow(title: String, subtitle: String?, url: String?, folder: String, vm: 
             }
         },
     )
-}
-
-/** Folder matkul (ref "Saved"): bentuk folder = model mental "tempat file". */
-@Composable
-private fun FolderCard(name: String, count: Int, color: Color, modifier: Modifier, onClick: () -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick)) {
-        Box(Modifier.width(72.dp).height(16.dp).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).background(color))
-        Column(
-            Modifier.fillMaxWidth().height(124.dp)
-                .clip(RoundedCornerShape(topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 22.dp))
-                .background(color).padding(16.dp),
-        ) {
-            Avatar(name, 36.dp, bg = Tok.Card)
-            Spacer(Modifier.weight(1f))
-            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("$count file", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
-        }
-    }
 }
 
 @Composable
@@ -203,14 +190,12 @@ fun MateriScreen(vm: AppViewModel, nav: Nav) {
                 }
             }
             item { SectionTitle("Folder matkul", d.courses.size.toString()) }
-            d.courses.chunked(2).forEachIndexed { r, row ->
-                item(key = "folder$r") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        row.forEachIndexed { j, c ->
-                            FolderCard(
-                                c.nama, materi.count { it.courseId == c.id }, folderColors[(r * 2 + j) % 3],
-                                Modifier.weight(1f),
-                            ) { nav.course(c.id, CourseTab.Materi) }
+            // Disematkan di depan; tiap folder menunjukkan jumlah file, tugas belum dikumpulkan, dan % hadir.
+            CourseStyle.sorted(d.courses).chunked(2).forEachIndexed { r, row ->
+                item(key = "folder${row.first().id}") {
+                    Row(Modifier.appear(r), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        row.forEach { c ->
+                            FolderCard(c, folderStats(c, d, materi), Modifier.weight(1f)) { nav.course(c.id) }
                         }
                         if (row.size == 1) Spacer(Modifier.weight(1f))
                     }

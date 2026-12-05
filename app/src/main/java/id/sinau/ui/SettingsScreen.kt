@@ -169,7 +169,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                             }
                         },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White, checkedTrackColor = Tok.Ink,
+                            checkedThumbColor = Tok.OnInk, checkedTrackColor = Tok.Ink,
                             uncheckedThumbColor = Tok.Ink3, uncheckedTrackColor = Tok.CardMuted,
                             uncheckedBorderColor = Color.Transparent,
                         ),
@@ -199,17 +199,34 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
             }
         }
 
+        item { SectionTitle("Tampilan") }
+        item {
+            FlatCard {
+                Text("Tema", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "\"Ikuti HP\" berganti sendiri mengikuti mode gelap di setelan HP.",
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { m ->
+                        ChoiceChip(m.label, Tok.mode == m) { Tok.save(ctx, m) }
+                    }
+                }
+            }
+        }
+
         item { SectionTitle("Maskot") }
         item {
             FlatCard {
                 Text("Warna Blek", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Badan hitam bermuka putih; badan berwarna bermuka hitam. Di kartu yang warnanya sama, Blek otomatis jadi hitam supaya tetap kelihatan.",
+                    "Badan hitam bermuka putih; badan berwarna bermuka hitam. Di mode gelap Blek hitam jadi terang, dan di kartu yang warnanya sama Blek otomatis jadi polos supaya tetap kelihatan.",
                     style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BlekColor.entries.forEach { c ->
+                    BlekColor.choices.forEach { c ->
                         val sel = BlekStyle.color == c
                         Column(
                             Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Tok.Card)
@@ -220,7 +237,8 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                         ) {
                             Blek(if (sel) Pose.Senang else Pose.Normal, 56.dp, on = Tok.Card, tint = c, animate = sel)
                             Text(
-                                c.label, style = MaterialTheme.typography.labelLarge,
+                                if (c == BlekColor.Hitam && Tok.dark) "Hitam/terang" else c.label,
+                                style = MaterialTheme.typography.labelLarge,
                                 color = if (sel) Tok.Ink else Tok.Ink3,
                             )
                         }
@@ -303,7 +321,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
         }
         item {
             Text(
-                "Sinau v0.7 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
+                "Sinau v0.8 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
                 color = Tok.Ink3, modifier = Modifier.padding(start = 4.dp),
             )
         }

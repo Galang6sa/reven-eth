@@ -34,12 +34,24 @@ import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** Warna badan Blek (dari palet Sinau). Badan hitam bermuka putih; badan berwarna bermuka hitam. */
+private val BlekInk = Color(0xFF121212)
+private val BlekPaper = Color(0xFFFFFFFF)
+
+/**
+ * Warna badan Blek (warna tetap dari gambarnya, tidak ikut tema).
+ * Badan hitam bermuka putih; badan berwarna/terang bermuka hitam.
+ * [Terang] tidak bisa dipilih: dipakai otomatis menggantikan Hitam di mode gelap.
+ */
 enum class BlekColor(val label: String, val color: Color) {
-    Hitam("Hitam", Tok.Ink),
-    Pink("Pink", Tok.Pink),
-    Biru("Biru", Tok.Blue),
-    Hijau("Hijau", Tok.Green),
+    Hitam("Hitam", BlekInk),
+    Pink("Pink", Color(0xFFFF9ECB)),
+    Biru("Biru", Color(0xFF9CCFFF)),
+    Hijau("Hijau", Color(0xFF8EE3AC)),
+    Terang("Terang", Color(0xFFE8E3DA));
+
+    companion object {
+        val choices = listOf(Hitam, Pink, Biru, Hijau)
+    }
 }
 
 /** Pilihan warna Blek, disimpan di HP dan dibaca semua layar. */
@@ -51,7 +63,7 @@ object BlekStyle {
 
     fun load(ctx: Context) {
         val saved = prefs(ctx).getString("blek", null)
-        color = BlekColor.entries.firstOrNull { it.name == saved } ?: BlekColor.Hitam
+        color = BlekColor.choices.firstOrNull { it.name == saved } ?: BlekColor.Hitam
     }
 
     fun save(ctx: Context, c: BlekColor) {
@@ -66,24 +78,33 @@ val LocalCardColor = staticCompositionLocalOf<Color?> { null }
 /**
  * Pose Blek. `eyes` = posisi mata (kanvas 300) untuk animasi kedip; null = pose tanpa kedip.
  */
-enum class Pose(val black: Int, val pink: Int, val blue: Int, val green: Int, val eyes: List<Offset>? = null) {
+enum class Pose(
+    val black: Int, val pink: Int, val blue: Int, val green: Int, val light: Int,
+    val eyes: List<Offset>? = null,
+) {
     Normal(R.drawable.blek_normal, R.drawable.blek_normal_pink, R.drawable.blek_normal_biru, R.drawable.blek_normal_hijau,
-        listOf(Offset(116f, 110f), Offset(131f, 110f))),
-    Senang(R.drawable.blek_senang, R.drawable.blek_senang_pink, R.drawable.blek_senang_biru, R.drawable.blek_senang_hijau),
-    Panik(R.drawable.blek_panik, R.drawable.blek_panik_pink, R.drawable.blek_panik_biru, R.drawable.blek_panik_hijau),
-    Tidur(R.drawable.blek_tidur, R.drawable.blek_tidur_pink, R.drawable.blek_tidur_biru, R.drawable.blek_tidur_hijau),
+        R.drawable.blek_normal_putih, listOf(Offset(116f, 110f), Offset(131f, 110f))),
+    Senang(R.drawable.blek_senang, R.drawable.blek_senang_pink, R.drawable.blek_senang_biru, R.drawable.blek_senang_hijau,
+        R.drawable.blek_senang_putih),
+    Panik(R.drawable.blek_panik, R.drawable.blek_panik_pink, R.drawable.blek_panik_biru, R.drawable.blek_panik_hijau,
+        R.drawable.blek_panik_putih),
+    Tidur(R.drawable.blek_tidur, R.drawable.blek_tidur_pink, R.drawable.blek_tidur_biru, R.drawable.blek_tidur_hijau,
+        R.drawable.blek_tidur_putih),
     Mikir(R.drawable.blek_mikir, R.drawable.blek_mikir_pink, R.drawable.blek_mikir_biru, R.drawable.blek_mikir_hijau,
-        listOf(Offset(126f, 106f), Offset(141f, 106f))),
-    Hadir(R.drawable.blek_hadir, R.drawable.blek_hadir_pink, R.drawable.blek_hadir_biru, R.drawable.blek_hadir_hijau),
-    Alarm(R.drawable.blek_alarm, R.drawable.blek_alarm_pink, R.drawable.blek_alarm_biru, R.drawable.blek_alarm_hijau),
+        R.drawable.blek_mikir_putih, listOf(Offset(126f, 106f), Offset(141f, 106f))),
+    Hadir(R.drawable.blek_hadir, R.drawable.blek_hadir_pink, R.drawable.blek_hadir_biru, R.drawable.blek_hadir_hijau,
+        R.drawable.blek_hadir_putih),
+    Alarm(R.drawable.blek_alarm, R.drawable.blek_alarm_pink, R.drawable.blek_alarm_biru, R.drawable.blek_alarm_hijau,
+        R.drawable.blek_alarm_putih),
     Baca(R.drawable.blek_baca, R.drawable.blek_baca_pink, R.drawable.blek_baca_biru, R.drawable.blek_baca_hijau,
-        listOf(Offset(122f, 115f), Offset(137f, 115f)));
+        R.drawable.blek_baca_putih, listOf(Offset(122f, 115f), Offset(137f, 115f)));
 
     fun res(c: BlekColor): Int = when (c) {
         BlekColor.Hitam -> black
         BlekColor.Pink -> pink
         BlekColor.Biru -> blue
         BlekColor.Hijau -> green
+        BlekColor.Terang -> light
     }
 }
 
@@ -123,7 +144,13 @@ fun Blek(
 ) {
     val chosen = tint ?: BlekStyle.color
     val bg = on ?: LocalCardColor.current
-    val body = if (chosen != BlekColor.Hitam && bg == chosen.color) BlekColor.Hitam else chosen
+    // Mode gelap: badan hitam tak terlihat, jadi diganti badan terang. Badan yang sama warnanya dengan kartu → hitam/terang.
+    val plain = if (Tok.dark) BlekColor.Terang else BlekColor.Hitam
+    val body = when {
+        chosen == BlekColor.Hitam -> plain
+        bg == chosen.color -> plain
+        else -> chosen
+    }
     val moving = animate && !rememberReducedMotion()
 
     val phase = if (moving) {
@@ -191,7 +218,7 @@ fun Blek(
         Image(painterResource(pose.res(body)), contentDescription = null, modifier = Modifier.fillMaxSize())
         val eyes = pose.eyes
         if (blink && eyes != null) {
-            val face = if (body == BlekColor.Hitam) Color.White else Tok.Ink
+            val face = if (body == BlekColor.Hitam) BlekPaper else BlekInk
             Canvas(Modifier.fillMaxSize()) {
                 val k = this.size.width / 300f
                 eyes.forEach { e ->

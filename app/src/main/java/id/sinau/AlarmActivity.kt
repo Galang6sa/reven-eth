@@ -74,6 +74,7 @@ class AlarmActivity : ComponentActivity() {
         }
 
         BlekStyle.load(this)
+        Tok.load(this)
         setContent {
             SinauTheme {
                 val now = rememberTicker(1_000L)
@@ -105,7 +106,7 @@ class AlarmActivity : ComponentActivity() {
                             modifier = Modifier.weight(1f), large = true,
                         )
                         PillButton(
-                            "Buka Sinau", onClick = open, container = Color.White.copy(alpha = 0.6f), content = Tok.Ink,
+                            "Buka Sinau", onClick = open, container = Tok.Card.copy(alpha = 0.6f), content = Tok.Ink,
                             modifier = Modifier.weight(1f), large = true,
                         )
                     }

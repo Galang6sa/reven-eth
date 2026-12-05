@@ -94,7 +94,7 @@ fun ExamScreen(vm: AppViewModel, nav: Nav, examId: Int) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Tag("Mode $label", Tok.Ink, Color.White)
+                            Tag("Mode $label", Tok.Ink, Tok.OnInk)
                             Tag(phase, Tok.Card, Tok.Ink)
                         }
                         Spacer(Modifier.height(10.dp))
@@ -271,7 +271,7 @@ fun ExamScreen(vm: AppViewModel, nav: Nav, examId: Int) {
                     ) {
                         if (checked) {
                             Box(Modifier.size(26.dp).clip(CircleShape).background(Tok.Ink), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Check, null, tint = Tok.OnInk, modifier = Modifier.size(16.dp))
                             }
                         } else {
                             Box(Modifier.size(26.dp).border(2.dp, Tok.Ink, CircleShape))
