@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
@@ -137,21 +140,41 @@ fun parseMd(text: String): List<MdBlock> {
     return out
 }
 
-private val inlineRx = Regex("""\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|`([^`]+)`|\*(?!\s)([^*]+?)\*|(?<![A-Za-z0-9])_(?!\s)([^_]+?)_(?![A-Za-z0-9])""")
+private val inlineRx = Regex(
+    """\[([^\]]+)]\(((?:sinau:|https?:/{2})[^)\s]+)\)|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|`([^`]+)`|\*(?!\s)([^*]+?)\*|(?<![A-Za-z0-9])_(?!\s)([^_]+?)_(?![A-Za-z0-9])"""
+)
 
-/** **tebal**, *miring*, _miring_, ~~coret~~, `kode` → teks bergaya. */
-fun mdInline(s: String, code: SpanStyle = SpanStyle(fontFamily = FontFamily.Monospace)): AnnotatedString = buildAnnotatedString {
+/**
+ * **tebal**, *miring*, _miring_, ~~coret~~, `kode`, [teks](tautan) → teks bergaya.
+ * Tautan "sinau:jenis/ref" (rujukan tugas, materi, halaman) memanggil [onLink]; tautan web dibuka di browser.
+ */
+fun mdInline(
+    s: String,
+    code: SpanStyle = SpanStyle(fontFamily = FontFamily.Monospace),
+    onLink: ((String) -> Unit)? = null,
+    linkStyle: SpanStyle = SpanStyle(fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline),
+): AnnotatedString = buildAnnotatedString {
     var last = 0
     inlineRx.findAll(s).forEach { m ->
         append(s.substring(last, m.range.first))
         val g = m.groupValues
         when {
-            g[1].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(mdInline(g[1], code)) }
-            g[2].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(mdInline(g[2], code)) }
-            g[3].isNotEmpty() -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(g[3]) }
-            g[4].isNotEmpty() -> withStyle(code) { append(g[4]) }
-            g[5].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[5]) }
-            g[6].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[6]) }
+            g[1].isNotEmpty() -> {
+                val url = g[2]
+                when {
+                    url.startsWith("http") -> withLink(LinkAnnotation.Url(url, TextLinkStyles(linkStyle))) { append(g[1]) }
+                    onLink != null -> withLink(
+                        LinkAnnotation.Clickable(url, TextLinkStyles(linkStyle), linkInteractionListener = { onLink(url) })
+                    ) { append(g[1]) }
+                    else -> withStyle(linkStyle) { append(g[1]) }
+                }
+            }
+            g[3].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(mdInline(g[3], code, onLink, linkStyle)) }
+            g[4].isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(mdInline(g[4], code, onLink, linkStyle)) }
+            g[5].isNotEmpty() -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(g[5]) }
+            g[6].isNotEmpty() -> withStyle(code) { append(g[6]) }
+            g[7].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[7]) }
+            g[8].isNotEmpty() -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(g[8]) }
         }
         last = m.range.last + 1
     }
@@ -186,15 +209,18 @@ fun MdView(
     modifier: Modifier = Modifier,
     onToggle: ((Int) -> Unit)? = null,
     onImage: ((File) -> Unit)? = null,
+    onLink: ((String) -> Unit)? = null,
 ) {
     val blocks = remember(text) { parseMd(text) }
     val codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = Tok.Card)
+    val linkStyle = SpanStyle(color = Tok.BlueInk, fontWeight = FontWeight.SemiBold)
+    fun inl(t: String) = mdInline(t, codeStyle, onLink, linkStyle)
     val body = MaterialTheme.typography.bodyLarge
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         blocks.forEach { b ->
             when (b) {
                 is MdBlock.Heading -> Text(
-                    mdInline(b.text, codeStyle),
+                    inl(b.text),
                     style = when (b.level) {
                         1 -> MaterialTheme.typography.headlineSmall
                         2 -> MaterialTheme.typography.titleLarge
@@ -202,14 +228,14 @@ fun MdView(
                     },
                     modifier = Modifier.padding(top = 6.dp),
                 )
-                is MdBlock.Para -> Text(mdInline(b.text, codeStyle), style = body)
+                is MdBlock.Para -> Text(inl(b.text), style = body)
                 is MdBlock.Bullet -> Row(Modifier.padding(start = (b.indent * 16).dp)) {
                     Text(if (b.indent == 0) "•" else "◦", style = body, modifier = Modifier.width(18.dp))
-                    Text(mdInline(b.text, codeStyle), style = body, modifier = Modifier.weight(1f))
+                    Text(inl(b.text), style = body, modifier = Modifier.weight(1f))
                 }
                 is MdBlock.Numbered -> Row(Modifier.padding(start = (b.indent * 16).dp)) {
                     Text("${b.n}.", style = body, modifier = Modifier.widthIn(min = 22.dp).padding(end = 4.dp))
-                    Text(mdInline(b.text, codeStyle), style = body, modifier = Modifier.weight(1f))
+                    Text(inl(b.text), style = body, modifier = Modifier.weight(1f))
                 }
                 is MdBlock.Check -> Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -225,7 +251,7 @@ fun MdView(
                     ) { if (b.done) Icon(Icons.Rounded.Check, null, tint = Tok.OnInk, modifier = Modifier.size(16.dp)) }
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        mdInline(b.text, codeStyle), style = body,
+                        inl(b.text), style = body,
                         color = if (b.done) Tok.Ink3 else Tok.Ink,
                         textDecoration = if (b.done) TextDecoration.LineThrough else null,
                         modifier = Modifier.weight(1f),
@@ -234,7 +260,7 @@ fun MdView(
                 is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
                     Box(Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(Tok.Blue))
                     Spacer(Modifier.width(10.dp))
-                    Text(mdInline(b.text, codeStyle), style = body, color = Tok.Ink2)
+                    Text(inl(b.text), style = body, color = Tok.Ink2)
                 }
                 is MdBlock.Code -> Text(
                     b.text, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),

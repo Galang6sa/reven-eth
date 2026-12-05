@@ -38,7 +38,9 @@ import id.sinau.system.Weekly
 import id.sinau.work.Notifs
 import id.sinau.work.PresensiWatch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -52,12 +54,16 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.time.ZonedDateTime
+
+/** Hasil cari di isi materi: [page] mulai 1 (null bila tidak diketahui). */
+data class MateriHit(val materi: Materi, val page: Int?, val snippet: String)
 
 data class AppData(
     val courses: List<Course> = emptyList(),
@@ -164,6 +170,8 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         attachedDocs = { chat.value.flatMap { it.extras.docs } },
         readAttached = { d -> withContext(Dispatchers.IO) { DocText.extract(appCtx, File(d.path)) } },
         glossary = { Learn.state.value.terms },
+        memory = { AiStore.state.value.memory },
+        searchMateri = { q, m -> searchMateriForAi(q, m) },
     )
     private val session = AiSession(llm, aiTools)
 
@@ -617,6 +625,23 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
 
     // ---------- Asisten AI + riwayat ----------
 
+    /** Teks jawaban yang sedang dialirkan (streaming); null = tidak ada. */
+    val streamText = MutableStateFlow<String?>(null)
+    /** Matkul yang jadi fokus percakapan ini (chat per matkul); null = umum. */
+    val chatCourse = MutableStateFlow<Int?>(null)
+    private var aiJob: Job? = null
+    private val sessionLock = Mutex()
+
+    /** Bagian teks yang aman ditampilkan selama streaming: tanpa baris SARAN dan token yang belum lengkap. */
+    private fun visibleStream(sb: CharSequence): String {
+        var t = sb.toString()
+        val sug = t.indexOf("\nSARAN:")
+        if (sug >= 0) t = t.substring(0, sug)
+        val open = t.lastIndexOf("[[")
+        if (open >= 0 && t.indexOf("]]", open) < 0) t = t.substring(0, open)
+        return Regex("""\[\[(tugas|materi|matkul|todo|hal):[^\]]+]]""").replace(t, "…").trimEnd()
+    }
+
     /** [display] = teks yang tampil di gelembung (bila beda dari instruksi lengkap yang dikirim ke AI). */
     fun sendAi(text: String, display: String? = null) {
         val q = text.trim()
@@ -642,14 +667,31 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
             imgs.isNotEmpty() -> "Melihat gambar…"
             else -> "Berpikir…"
         }
-        viewModelScope.launch {
+        val course = chatCourse.value
+        aiJob = viewModelScope.launch {
+            val partial = StringBuilder()
+            var lastEmit = 0L
+            fun emit() {
+                val t = android.os.SystemClock.uptimeMillis()
+                if (t - lastEmit < 60) return
+                lastEmit = t
+                streamText.value = visibleStream(partial)
+            }
+            var tid: Long? = null
             try {
-                val tid = threadId.value ?: chatDao.insertThread(
+                val id0 = threadId.value ?: chatDao.insertThread(
                     ChatThread(title = shown.take(60), createdAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis())
-                ).also { threadId.value = it }
-                val userExtras = ChatExtras(sources = refs, images = imgs, docs = docs.map { it.first })
+                ).also { n ->
+                    threadId.value = n
+                    AiStore.setMeta(n, ThreadMeta(courseId = course))
+                }
+                tid = id0
+                val userExtras = ChatExtras(
+                    sources = refs, images = imgs, docs = docs.map { it.first },
+                    prompt = modelText.takeIf { it != shown },
+                )
                 val userId = chatDao.insertMessage(
-                    ChatMessage(threadId = tid, role = "user", text = shown, proposal = ChatCodec.encode(userExtras), createdAt = System.currentTimeMillis())
+                    ChatMessage(threadId = id0, role = "user", text = shown, proposal = ChatCodec.encode(userExtras), createdAt = System.currentTimeMillis())
                 )
                 chat.update { it + ChatMsg("user", shown, id = userId, extras = userExtras) }
                 synchronized(turnActions) { turnActions.clear() }
@@ -683,51 +725,183 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                     imgs.mapNotNull { p -> runCatching { android.util.Base64.encodeToString(File(p).readBytes(), android.util.Base64.NO_WRAP) }.getOrNull() }
                 }
                 val answer = try {
-                    session.ask(cfg, systemPrompt(), withDocs, b64, light) { name -> aiStatus.value = toolLabel(name) }
+                    sessionLock.withLock {
+                        session.ask(
+                            cfg, systemPrompt(course), withDocs, b64, light,
+                            onDelta = { piece ->
+                                partial.append(piece)
+                                emit()
+                            },
+                        ) { name ->
+                            // Teks sebelum alat dipanggil biasanya hanya pengantar: mulai ulang tampilan streaming.
+                            partial.clear()
+                            streamText.value = null
+                            aiStatus.value = toolLabel(name)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     "Gagal menghubungi AI: ${e.message ?: "periksa koneksi"}"
                 }
-                val (body, suggestions) = ChatCodec.splitSuggestions(cleanText(answer))
-                val (clean, mentioned) = resolveMentions(body)
-                val sources = (mentioned + synchronized(turnSources) { turnSources.toList() })
-                    .distinctBy { "${it.kind}|${it.ref}|${it.label}" }.take(8)
-                val extras = ChatExtras(
-                    actions = synchronized(turnActions) { turnActions.toList() },
-                    sources = sources,
-                    suggestions = suggestions,
-                )
-                val at = System.currentTimeMillis()
-                val aid = chatDao.insertMessage(
-                    ChatMessage(threadId = tid, role = "assistant", text = clean, proposal = ChatCodec.encode(extras), createdAt = at)
-                )
-                chatDao.updateContext(tid, session.snapshot().toString(), at)
-                chat.update { it + ChatMsg("assistant", clean, id = aid, extras = extras) }
+                streamText.value = null
+                finishAnswer(id0, answer)
+                viewModelScope.launch { afterTurn(id0, cfg, shown, answer) }
+            } catch (e: CancellationException) {
+                // Dihentikan pengguna: simpan yang sudah tertulis supaya tidak hilang.
+                val got = partial.toString()
+                val t = tid
+                withContext(NonCancellable) {
+                    streamText.value = null
+                    if (t != null) {
+                        val stopped = (if (got.isBlank()) "" else got.substringBefore("\nSARAN:").trimEnd() + "\n\n") + "_(dihentikan)_"
+                        session.rememberTurn(modelText, stopped)
+                        runCatching { finishAnswer(t, stopped) }
+                    }
+                }
             } catch (e: Exception) {
                 message.value = "Chat gagal disimpan: ${e.message}"
             } finally {
                 aiStatus.value = null
+                streamText.value = null
+                aiJob = null
             }
         }
     }
 
-    /** Ganti token [[tugas:ID]] / [[materi:ID]] / [[matkul:ID]] / [[todo:ID]] di jawaban AI dengan nama, dan jadikan rujukan. */
+    /** Hentikan jawaban yang sedang ditulis AI. */
+    fun stopAi() {
+        aiJob?.cancel()
+    }
+
+    private suspend fun finishAnswer(tid: Long, answer: String) {
+        val (body, suggestions) = ChatCodec.splitSuggestions(cleanText(answer))
+        val (clean, mentioned) = resolveMentions(body)
+        val sources = (mentioned + synchronized(turnSources) { turnSources.toList() })
+            .distinctBy { "${it.kind}|${it.ref}|${it.label}" }.take(8)
+        val extras = ChatExtras(
+            actions = synchronized(turnActions) { turnActions.toList() },
+            sources = sources,
+            suggestions = suggestions,
+        )
+        val at = System.currentTimeMillis()
+        val aid = chatDao.insertMessage(
+            ChatMessage(threadId = tid, role = "assistant", text = clean, proposal = ChatCodec.encode(extras), createdAt = at)
+        )
+        chatDao.updateContext(tid, session.snapshot().toString(), at)
+        chat.update { it + ChatMsg("assistant", clean, id = aid, extras = extras) }
+    }
+
+    /** Setelah menjawab: ringkas riwayat yang sudah panjang, lalu beri judul percakapan (sekali). */
+    private suspend fun afterTurn(tid: Long, cfg: AiConfig, question: String, answer: String) {
+        runCatching {
+            val compacted = sessionLock.withLock { if (threadId.value == tid) session.compact(cfg) else false }
+            if (compacted) chatDao.updateContext(tid, session.snapshot().toString(), System.currentTimeMillis())
+        }
+        val meta = AiStore.meta(tid)
+        if (meta.titled || answer.startsWith("Gagal menghubungi AI")) return
+        if (cfg.saver) {
+            AiStore.setMeta(tid, meta.copy(titled = true))
+            return
+        }
+        runCatching {
+            val msg = llm.complete(
+                cfg,
+                listOf(buildJsonObject {
+                    put("role", "user")
+                    put("content", "Buat judul 2–5 kata (bahasa Indonesia, tanpa tanda kutip, tanpa titik) untuk percakapan ini.\n" +
+                        "Pengguna: ${question.take(300)}\nAsisten: ${answer.take(500)}\nBalas judulnya saja.")
+                }),
+                null, maxTokens = 20,
+            )
+            val title = id.sinau.ai.contentText(msg["content"]).lineSequence().firstOrNull().orEmpty()
+                .trim().trim('"', '\'', '.', '*', '#', ' ').take(60)
+            if (title.length >= 3) chatDao.rename(tid, title)
+        }
+        AiStore.setMeta(tid, meta.copy(titled = true))
+    }
+
+    /** Ulangi jawaban terakhir: giliran terakhir dibuang lalu pertanyaan yang sama dikirim lagi (beserta lampirannya). */
+    fun regenerate() {
+        if (aiStatus.value != null) return
+        val list = chat.value
+        val ui = list.indexOfLast { it.role == "user" }
+        if (ui < 0) return
+        val user = list[ui]
+        viewModelScope.launch {
+            sessionLock.withLock { session.rollbackLastTurn((user.extras.prompt ?: user.text).take(30)) }
+            list.drop(ui).forEach { m -> if (m.id > 0) runCatching { chatDao.deleteMessage(m.id) } }
+            chat.value = list.take(ui)
+            threadId.value?.let { t -> runCatching { chatDao.updateContext(t, session.snapshot().toString(), System.currentTimeMillis()) } }
+            attachments.value = user.extras.images.filter { File(it).exists() }
+            mentions.value = user.extras.sources
+            docAttachments.value = withContext(Dispatchers.IO) {
+                user.extras.docs.mapNotNull { d -> runCatching { d to DocText.extract(appCtx, File(d.path)) }.getOrNull() }
+            }
+            sendAi(user.extras.prompt ?: user.text, display = user.text)
+        }
+    }
+
+    /** Nilai jawaban: 1 = membantu, -1 = kurang, 0 = hapus nilai. */
+    fun rate(index: Int, v: Int) {
+        val m = chat.value.getOrNull(index) ?: return
+        if (m.id > 0) AiStore.rate(m.id, v)
+    }
+
+    /** Jawaban kurang tepat → minta AI memperbaiki dengan alasan dari pengguna. */
+    fun improve(index: Int, reason: String) {
+        rate(index, -1)
+        sendAi(
+            "Jawabanmu sebelumnya kurang pas: $reason. Perbaiki jawabannya; cek ulang datanya dengan alat bila perlu.",
+            display = "👎 $reason · tolong perbaiki",
+        )
+    }
+
+    /** Simpan satu jawaban AI sebagai catatan (dipicu tombol pengguna). */
+    fun saveAnswerAsNote(index: Int) {
+        val m = chat.value.getOrNull(index) ?: return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val q = chat.value.take(index).lastOrNull { it.role == "user" }?.text.orEmpty()
+            val title = q.lineSequence().firstOrNull().orEmpty().take(60).ifBlank { "Jawaban Blek" }
+            val body = m.text.replace(Regex("""\[([^\]]+)]\(sinau:[^)]+\)"""), "$1")
+            repo.saveNote(Note(courseId = chatCourse.value, title = title, body = body, createdAt = now, updatedAt = now))
+            message.value = "Disimpan ke Catatan."
+        }
+    }
+
+    fun summarizeChat() {
+        sendAi(
+            "Ringkas percakapan kita sejauh ini dalam poin-poin singkat: kesimpulan, keputusan, dan hal yang belum selesai.",
+            display = "Ringkas obrolan ini",
+        )
+    }
+
+    /** Ganti token [[tugas:ID]] / [[materi:ID]] / [[matkul:ID]] / [[todo:ID]] / [[hal:KODE:HAL]] jadi tautan yang bisa diketuk. */
     private fun resolveMentions(text: String): Pair<String, List<SourceRef>> {
         val refs = mutableListOf<SourceRef>()
         val d = data.value
-        val out = Regex("""\[\[(tugas|materi|matkul|todo):([^\]]+)]]""").replace(text) { m ->
+        val out = Regex("""\[\[(tugas|materi|matkul|todo|hal):([^\]]+)]]""").replace(text) { m ->
             val kind = m.groupValues[1]
             val id = m.groupValues[2].trim()
             val label = when (kind) {
                 "tugas" -> id.toIntOrNull()?.let { i -> d.tasks.firstOrNull { it.id == i }?.title }
                 "materi" -> materi.value.firstOrNull { "${it.courseId}/${it.id}" == id }?.title
                 "matkul" -> id.toIntOrNull()?.let { i -> d.byId[i]?.nama }
+                "hal" -> {
+                    val key = id.substringBeforeLast(':')
+                    val page = id.substringAfterLast(':').toIntOrNull()
+                    materi.value.firstOrNull { "${it.courseId}/${it.id}" == key }?.let { mt ->
+                        mt.title.take(40) + (page?.let { " · hal. $it" } ?: "")
+                    }
+                }
                 else -> Planner.state.value.todos.firstOrNull { it.id == id }?.title
             }
             if (label == null) {
                 ""
             } else {
                 refs += SourceRef(kind, id, label)
-                label
+                "[" + label.replace("[", "(").replace("]", ")") + "](sinau:$kind/$id)"
             }
         }
         return out.replace(Regex("[ \t]{2,}"), " ") to refs
@@ -764,6 +938,64 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
     }
 
     fun removeDoc(path: String) = docAttachments.update { list -> list.filter { it.first.path != path } }
+
+    /**
+     * Cari kata di ISI semua materi yang sudah diunduh (PDF/PPTX/DOCX, PPT/DOC lewat hasil konversi).
+     * Teks tiap file diambil sekali lalu disimpan di cache, jadi pencarian berikutnya cepat.
+     */
+    suspend fun searchMateri(q: String, matkul: String? = null, limit: Int = 30): List<MateriHit> = withContext(Dispatchers.IO) {
+        val needle = q.trim()
+        if (needle.length < 2) return@withContext emptyList()
+        val d = data.value
+        val pool = materi.value.filter { m -> m.url?.let { isDownloadable(it) } == true }
+            .filter { m -> matkul == null || d.byId[m.courseId]?.nama?.contains(matkul, true) == true }
+        val hits = mutableListOf<MateriHit>()
+        for (m in pool) {
+            val f = localFile(m.url ?: continue, "materi/${m.courseId}")
+            if (!f.exists()) continue
+            val src = when {
+                DocText.readable(f.extension) -> f
+                DocText.needsConversion(f.extension) -> previewFileOf(f).takeIf { it.exists() }
+                else -> null
+            } ?: continue
+            val text = runCatching { DocText.extract(appCtx, src) }.getOrNull() ?: continue
+            var from = 0
+            var n = 0
+            while (n < 3 && hits.size < limit) {
+                val i = text.indexOf(needle, from, ignoreCase = true)
+                if (i < 0) break
+                val mark = maxOf(text.lastIndexOf("[Halaman ", i), text.lastIndexOf("[Slide ", i))
+                val page = if (mark < 0) null else Regex("""\d+""").find(text, mark)?.value?.toIntOrNull()
+                val s = (i - 70).coerceAtLeast(0)
+                val e = (i + needle.length + 110).coerceAtMost(text.length)
+                hits += MateriHit(m, page, (if (s > 0) "…" else "") + text.substring(s, e).replace(Regex("\\s+"), " ").trim() + "…")
+                from = i + needle.length
+                n++
+            }
+            if (hits.size >= limit) break
+        }
+        hits
+    }
+
+    private suspend fun searchMateriForAi(q: String, matkul: String?): kotlinx.serialization.json.JsonElement {
+        val hits = searchMateri(q, matkul, 15)
+        if (hits.isEmpty()) return buildJsonObject {
+            put("hasil", 0)
+            put("catatan", "Tidak ditemukan di file yang sudah diunduh. File yang belum diunduh tidak ikut dicari; pakai daftar_materi lalu baca_materi.")
+        }
+        hits.firstOrNull()?.let { h -> synchronized(turnSources) { turnSources += SourceRef("materi", "${h.materi.courseId}/${h.materi.id}", h.materi.title) } }
+        return buildJsonArray {
+            hits.forEach { h ->
+                addJsonObject {
+                    put("materi", h.materi.title)
+                    put("matkul", data.value.byId[h.materi.courseId]?.nama ?: "-")
+                    put("kode", "${h.materi.courseId}/${h.materi.id}")
+                    h.page?.let { put("halaman", it) }
+                    put("cuplikan", h.snippet)
+                }
+            }
+        }
+    }
 
     /** Tanya AI tentang satu halaman dokumen: gambar halaman + teksnya dikirim ke chat baru. */
     fun askPage(file: File, title: String, page: Int, question: String, courseId: Int?) {
@@ -958,7 +1190,17 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                     act.copy(state = PendingAction.REJECTED)
                 } else {
                     runCatching { runAction(act) }.fold(
-                        { act.copy(state = PendingAction.DONE, result = it) },
+                        { (msg, undo) ->
+                            // Catat ke riwayat aksi AI supaya bisa dibatalkan nanti.
+                            val logId = Planner.newId("L")
+                            AiStore.log(
+                                AiLogEntry(
+                                    logId, act.kind, act.title, act.detail, System.currentTimeMillis(),
+                                    undo?.toString(), threadId = threadId.value,
+                                )
+                            )
+                            act.copy(state = PendingAction.DONE, result = msg, logId = logId)
+                        },
                         { act.copy(state = PendingAction.FAILED, result = it.message ?: "Gagal") },
                     )
                 }
@@ -976,7 +1218,76 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         msg.extras.actions.forEachIndexed { i, a -> if (a.state == PendingAction.PENDING) decideAction(msgIndex, i, true) }
     }
 
-    private suspend fun runAction(a: PendingAction): String {
+    /** Batalkan aksi dari kartu chat. */
+    fun undoAction(msgIndex: Int, actIndex: Int) {
+        val id = chat.value.getOrNull(msgIndex)?.extras?.actions?.getOrNull(actIndex)?.logId ?: return
+        undoLog(id)
+    }
+
+    /** Batalkan aksi AI yang sudah dijalankan (dipicu tombol pengguna di chat atau Riwayat aksi). */
+    fun undoLog(id: String) {
+        viewModelScope.launch {
+            actionLock.withLock {
+                message.value = runCatching { performUndo(id) }.getOrElse { "Gagal membatalkan: ${it.message}" }
+            }
+        }
+    }
+
+    private suspend fun performUndo(logId: String): String {
+        val e = AiStore.entry(logId) ?: throw IllegalStateException("Riwayat tidak ditemukan")
+        if (e.undone) return "Sudah dibatalkan."
+        val u = e.undo?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+            ?: throw IllegalStateException("Aksi ini tidak bisa dibatalkan dari Sinau.")
+        fun s(k: String) = (u[k] as? JsonPrimitive)?.contentOrNull
+        fun l(k: String) = (u[k] as? JsonPrimitive)?.longOrNull
+        when (s("t")) {
+            "alarm" -> deleteCustomAlarm(l("id") ?: throw IllegalStateException("id alarm hilang"))
+            "alarm_restore" -> {
+                val o = u["alarm"] as? JsonObject ?: throw IllegalStateException("Data alarm hilang")
+                fun os(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
+                val restored = CustomAlarm(
+                    id = (o["id"] as? JsonPrimitive)?.longOrNull ?: System.currentTimeMillis(),
+                    label = os("label").orEmpty(),
+                    hour = (o["hour"] as? JsonPrimitive)?.intOrNull ?: 6,
+                    minute = (o["minute"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    days = (o["days"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }?.toSet().orEmpty(),
+                    at = (o["at"] as? JsonPrimitive)?.longOrNull,
+                    enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
+                )
+                if (customAlarms.value.none { it.id == restored.id }) saveCustom(customAlarms.value + restored)
+            }
+            "skip" -> {
+                val k = s("key").orEmpty()
+                if (k in Alarms.skipped(appCtx)) Alarms.toggleSkip(appCtx, k)
+                refreshAlarms()
+            }
+            "todo" -> {
+                Planner.deleteTodo(s("id").orEmpty())
+                plannerChanged()
+            }
+            "jadwal" -> {
+                Planner.deleteChange(s("id").orEmpty())
+                plannerChanged()
+            }
+            "catatan" -> repo.deleteNote(l("id") ?: throw IllegalStateException("id catatan hilang"))
+            "deck" -> Study.deleteDeck(s("id").orEmpty())
+            "terms" -> (u["ids"] as? JsonArray)?.forEach { el -> (el as? JsonPrimitive)?.contentOrNull?.let { Learn.deleteTerm(it) } }
+            "memori" -> AiStore.deleteMemory(s("id").orEmpty())
+            else -> throw IllegalStateException("Aksi ini tidak bisa dibatalkan.")
+        }
+        AiStore.markUndone(logId)
+        // Kartu di chat yang sedang terbuka ikut berubah jadi "Dibatalkan".
+        val list = chat.value
+        list.forEachIndexed { i, m ->
+            if (m.extras.actions.none { it.logId == logId }) return@forEachIndexed
+            val ex = m.extras.copy(actions = m.extras.actions.map { if (it.logId == logId) it.copy(state = PendingAction.UNDONE) else it })
+            chat.update { l -> l.mapIndexed { j, x -> if (j == i) x.copy(extras = ex) else x } }
+            if (m.id > 0) runCatching { chatDao.setExtras(m.id, ChatCodec.encode(ex)) }
+        }
+        return "Dibatalkan: ${e.title}"
+    }
+
+    private suspend fun runAction(a: PendingAction): Pair<String, JsonObject?> {
         val p = a.payload
         fun s(k: String) = (p[k] as? JsonPrimitive)?.contentOrNull
         fun l(k: String) = (p[k] as? JsonPrimitive)?.longOrNull
@@ -985,64 +1296,84 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
             "alarm" -> {
                 val atMs = l("at") ?: throw IllegalStateException("Waktu alarm tidak ada")
                 if (atMs <= System.currentTimeMillis()) throw IllegalStateException("Waktunya sudah lewat")
+                val before = customAlarms.value.map { it.id }.toSet()
                 val res = addOneTimeAlarm(s("judul").orEmpty(), atMs)
+                val undo = customAlarms.value.firstOrNull { it.id !in before }?.let { c -> buildJsonObject { put("t", "alarm"); put("id", c.id) } }
                 // Cadangan di app Jam HP (hanya bisa untuk ≤ 24 jam lagi).
                 if (Alarms.useClockApp(appCtx) && atMs - System.currentTimeMillis() < 86_400_000L) {
                     val z = at(atMs)
-                    if (Alarms.setInClockApp(appCtx, s("judul").orEmpty(), z.hour, z.minute)) return "$res Juga dipasang di app Jam."
+                    if (Alarms.setInClockApp(appCtx, s("judul").orEmpty(), z.hour, z.minute)) {
+                        return "$res Juga dipasang di app Jam (yang di app Jam hapus manual bila dibatalkan)." to undo
+                    }
                 }
-                res
+                res to undo
             }
             "batal_alarm" -> {
                 val id = s("id").orEmpty()
-                when {
+                val undo: JsonObject? = when {
                     id.startsWith("c:") -> {
                         val cid = id.removePrefix("c:").toLongOrNull() ?: throw IllegalStateException("id alarm tidak valid")
-                        if (customAlarms.value.none { it.id == cid }) throw IllegalStateException("Alarm sudah tidak ada")
+                        val old = customAlarms.value.firstOrNull { it.id == cid } ?: throw IllegalStateException("Alarm sudah tidak ada")
                         deleteCustomAlarm(cid)
+                        buildJsonObject {
+                            put("t", "alarm_restore")
+                            put("alarm", buildJsonObject {
+                                put("id", old.id)
+                                put("label", old.label)
+                                put("hour", old.hour)
+                                put("minute", old.minute)
+                                put("days", JsonArray(old.days.map { JsonPrimitive(it) }))
+                                old.at?.let { put("at", it) }
+                                put("enabled", old.enabled)
+                            })
+                        }
                     }
                     id.startsWith("p:") -> {
                         val key = id.removePrefix("p:")
-                        if (key !in Alarms.skipped(appCtx)) Alarms.toggleSkip(appCtx, key)
+                        val toggled = key !in Alarms.skipped(appCtx)
+                        if (toggled) Alarms.toggleSkip(appCtx, key)
                         refreshAlarms()
+                        if (toggled) buildJsonObject { put("t", "skip"); put("key", key) } else null
                     }
                     else -> throw IllegalStateException("id alarm tidak valid")
                 }
-                "Alarm dibatalkan."
+                "Alarm dibatalkan." to undo
             }
             "todo" -> {
+                val tid = Planner.newId("t")
                 Planner.addTodo(
                     Todo(
-                        id = Planner.newId("t"), title = s("judul").orEmpty().ifBlank { "To-do" }, note = s("catatan"),
+                        id = tid, title = s("judul").orEmpty().ifBlank { "To-do" }, note = s("catatan"),
                         courseId = i("courseId"), due = l("due"), alarm = (p["alarm"] as? JsonPrimitive)?.booleanOrNull == true,
                         source = "ai", createdAt = System.currentTimeMillis(),
                     ),
                 )
                 refreshAlarms()
-                "To-do ditambahkan."
+                "To-do ditambahkan." to buildJsonObject { put("t", "todo"); put("id", tid) }
             }
             "jadwal" -> {
+                val jid = Planner.newId("j")
                 Planner.addChange(
                     ScheduleChange(
-                        id = Planner.newId("j"), courseId = i("courseId") ?: throw IllegalStateException("Matkul tidak ada"),
+                        id = jid, courseId = i("courseId") ?: throw IllegalStateException("Matkul tidak ada"),
                         kind = s("kind") ?: "pindah", date = s("date") ?: throw IllegalStateException("Tanggal tidak ada"),
                         fromStart = s("fromStart"), newDate = s("newDate"), newStart = s("newStart"), newEnd = s("newEnd"),
                         room = s("room"), note = s("note"), createdAt = System.currentTimeMillis(),
                     ),
                 )
                 plannerChanged()
-                "Jadwal minggu itu diperbarui."
+                "Jadwal minggu itu diperbarui." to buildJsonObject { put("t", "jadwal"); put("id", jid) }
             }
             "catatan" -> {
                 val t = System.currentTimeMillis()
-                repo.saveNote(Note(courseId = i("courseId"), title = s("judul").orEmpty(), body = s("isi").orEmpty(), createdAt = t, updatedAt = t))
-                "Catatan disimpan."
+                val nid = repo.saveNote(Note(courseId = i("courseId"), title = s("judul").orEmpty(), body = s("isi").orEmpty(), createdAt = t, updatedAt = t))
+                "Catatan disimpan." to buildJsonObject { put("t", "catatan"); put("id", nid) }
             }
             "blok" -> {
                 val blocks = ChatCodec.blocksFrom(p["blocks"]).orEmpty()
                 val n = CalendarSync.addStudyBlocks(appCtx, blocks)
                 if (n <= 0) throw IllegalStateException("Aktifkan sinkron kalender di Pengaturan dulu.")
-                "$n blok belajar ditambahkan ke kalender."
+                "$n blok belajar ditambahkan ke kalender (hapus dari app Kalender bila perlu)." to null
             }
             "kuis" -> {
                 val cards = (p["kartu"] as? JsonArray).orEmpty().mapIndexedNotNull { idx, el ->
@@ -1057,8 +1388,9 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                     )
                 }
                 if (cards.isEmpty()) throw IllegalStateException("Kartu kosong")
-                Study.addDeck(Deck(Planner.newId("d"), s("judul") ?: "Kartu belajar", i("courseId"), s("sumber"), System.currentTimeMillis(), cards))
-                "${cards.size} kartu disimpan. Buka Materi → Belajar & kuis."
+                val did = Planner.newId("d")
+                Study.addDeck(Deck(did, s("judul") ?: "Kartu belajar", i("courseId"), s("sumber"), System.currentTimeMillis(), cards))
+                "${cards.size} kartu disimpan. Buka Materi → Belajar & kuis." to buildJsonObject { put("t", "deck"); put("id", did) }
             }
             "glosarium" -> {
                 val cid = i("courseId")
@@ -1074,8 +1406,16 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                     )
                 }
                 if (terms.isEmpty()) throw IllegalStateException("Istilah kosong")
+                val existing = Learn.state.value.terms.map { it.id }.toSet()
                 val n = Learn.addTerms(terms)
-                "${terms.size} istilah disimpan ($n baru). Buka halaman matkul → Glosarium."
+                // Hanya istilah yang benar-benar baru yang dihapus saat dibatalkan.
+                val added = Learn.state.value.terms.map { it.id }.filter { it !in existing }
+                "${terms.size} istilah disimpan ($n baru). Buka halaman matkul → Glosarium." to
+                    buildJsonObject { put("t", "terms"); put("ids", JsonArray(added.map { JsonPrimitive(it) })) }
+            }
+            "ingat" -> {
+                val m = AiStore.addMemory(s("isi") ?: throw IllegalStateException("Isi kosong"))
+                "Diingat. Kelola di Pengaturan → Memori Blek." to buildJsonObject { put("t", "memori"); put("id", m.id) }
             }
             else -> throw IllegalStateException("Aksi tidak dikenal")
         }
@@ -1125,12 +1465,13 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         plannerChanged()
     }
 
-    /** Percakapan baru; yang lama tetap tersimpan di riwayat. */
-    fun newChat() {
+    /** Percakapan baru; yang lama tetap tersimpan di riwayat. [courseId] = chat khusus satu matkul. */
+    fun newChat(courseId: Int? = null) {
         if (aiStatus.value != null) return
         session.reset()
         threadId.value = null
         chat.value = emptyList()
+        chatCourse.value = courseId
     }
 
     fun clearChat() = newChat()
@@ -1142,6 +1483,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
             val msgs = chatDao.messages(id)
             session.restore(runCatching { Json.parseToJsonElement(t.context) as? JsonArray }.getOrNull() ?: JsonArray(emptyList()))
             threadId.value = id
+            chatCourse.value = AiStore.meta(id).courseId
             chat.value = msgs.map { m ->
                 val ex = ChatCodec.decode(m.proposal)
                 ChatMsg(m.role, m.text, ex.blocks, m.added, m.id, ex)
@@ -1149,9 +1491,17 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         }
     }
 
+    fun renameThread(id: Long, title: String) {
+        viewModelScope.launch {
+            chatDao.rename(id, title.take(60))
+            AiStore.setMeta(id, AiStore.meta(id).copy(titled = true))
+        }
+    }
+
     fun deleteThread(id: Long) {
         viewModelScope.launch {
             chatDao.deleteThread(id)
+            AiStore.dropMeta(id)
             if (threadId.value == id) newChat()
         }
     }
@@ -1159,6 +1509,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
     fun deleteAllThreads() {
         viewModelScope.launch {
             chatDao.deleteAll()
+            AiStore.dropMeta(null)
             newChat()
         }
     }
@@ -1256,29 +1607,46 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         "Cookie sesi" to appCtx.container.cookies.summary().joinToString("\n").ifBlank { "kosong" },
     )
 
-    private fun systemPrompt(): String {
+    private fun systemPrompt(courseId: Int? = null): String {
         val t = ZonedDateTime.now(WIB)
         val name = repo.userName.ifBlank { "mahasiswa" }
-        return """
-Kamu asisten akademik di aplikasi Sinau untuk $name, mahasiswa PENS pengguna ETHOL.
+        val cfg = aiConfig.value
+        val mem = AiStore.state.value.memory
+        val focus = courseId?.let { data.value.byId[it] }
+        return buildString {
+            append("""
+Kamu Blek, asisten akademik di aplikasi Sinau untuk $name, mahasiswa PENS pengguna ETHOL.
 Sekarang ${dayName(t.toLocalDate())}, ${t.toLocalDate()} pukul ${t.format(hm)} WIB.
 Aturan:
-- Jawab dalam bahasa Indonesia santai, singkat, langsung ke inti. Jangan pakai markdown (tanpa **, #, atau tabel). Untuk daftar, pakai baris berawalan "• ".
+- Jawab dalam bahasa Indonesia santai, langsung ke inti${if (cfg.saver) ", sesingkat mungkin" else ""}.
+- Format markdown sederhana: **tebal** untuk istilah penting, poin "- ", nomor "1. ", "- [ ] " untuk daftar periksa, "### " untuk subjudul bila jawaban panjang, `kode` dan blok ``` untuk kode/rumus. Jangan pakai tabel.
 - Untuk fakta jadwal, tugas, deadline, nilai, ujian, presensi, materi, atau catatan: SELALU panggil alat dulu, jangan menebak. Kalau datanya tidak ada, katakan tidak ada.
-- Untuk meringkas, menjelaskan, atau membuat soal dari materi kuliah: panggil baca_materi (pakai daftar_materi kalau judulnya belum jelas). Sebut halaman/slide sumbernya. Kalau isinya panjang, baca bagian berikutnya sebelum menyimpulkan.
+- Untuk meringkas, menjelaskan, atau membuat soal dari materi: panggil baca_materi (pakai daftar_materi kalau judulnya belum jelas, atau cari_materi untuk mencari topik di isi semua materi). Kalau isinya panjang, baca bagian berikutnya sebelum menyimpulkan.
+- Saat menjelaskan isi materi, kutip halamannya dengan token [[hal:KODE:HALAMAN]] (KODE dari baca_materi/cari_materi), mis. [[hal:123/456:7]]. Token itu jadi tautan yang membuka halaman tersebut.
 - Soal latihan: beri nomor, pilihan jawaban bila diminta pilihan ganda, dan kunci jawaban di akhir.
 - Kamu tidak bisa melakukan presensi atau mengumpulkan tugas. Arahkan ke tombol di app.
-- SEMUA perubahan hanya DIUSULKAN dan baru terjadi setelah pengguna menekan "Setujui" di kartu chat: pasang_alarm, batalkan_alarm, tambah_todo, ubah_jadwal, simpan_catatan, usulkan_blok_belajar. Jangan pernah bilang sudah dipasang/dibatalkan/ditambahkan; bilang "cek kartunya lalu tekan Setujui".
+- SEMUA perubahan hanya DIUSULKAN dan baru terjadi setelah pengguna menekan "Setujui" di kartu chat: pasang_alarm, batalkan_alarm, tambah_todo, ubah_jadwal, simpan_catatan, usulkan_blok_belajar, buat_kartu_belajar, usulkan_glosarium, ingat. Jangan pernah bilang sudah dipasang/dibatalkan/ditambahkan; bilang "cek kartunya lalu tekan Setujui". Pengguna juga bisa membatalkan aksi yang sudah disetujui lewat tombol Batalkan.
+- Cek dulu sebelum mengusulkan: lihat daftar_todo / daftar_alarm / jadwal supaya tidak mengusulkan yang sudah ada atau bentrok. Kalau hasil alat berisi "peringatan", "dilewati", atau "catatan_cek", sampaikan singkat ke pengguna.
 - Untuk menyusun jadwal belajar: pakai alat jadwal dan slot_kosong, lalu panggil usulkan_blok_belajar dengan format YYYY-MM-DDTHH:mm.
 - Batalkan alarm: panggil daftar_alarm dulu untuk mendapat id, lalu batalkan_alarm.
-- Kuis/kartu belajar/latihan soal dari materi: baca_materi dulu (semua bagian kalau perlu), lalu panggil buat_kartu_belajar berisi 8–15 kartu (campur pilihan ganda 4 opsi dan kartu hafalan, sertakan penjelasan + halaman/slide). Di jawaban cukup ringkas jumlah & topiknya, jangan tulis ulang semua soal.
-- Pengumuman yang ditempel pengguna (mis. dari grup WA) atau foto/gambar pengumuman: baca baik-baik. Perubahan jadwal minggu tertentu (kuliah pindah/libur/pengganti) → ubah_jadwal (cek dulu jadwal untuk matkul_id dan jam aslinya). Tugas/kuis/pengumpulan baru → tambah_todo dengan tenggatnya. Sebutkan ringkas apa saja yang kamu usulkan.
+- Kuis/kartu belajar dari materi: baca_materi dulu (semua bagian kalau perlu), lalu panggil buat_kartu_belajar berisi 8–15 kartu (campur pilihan ganda 4 opsi dan kartu hafalan, sertakan penjelasan + halaman/slide). Di jawaban cukup ringkas jumlah & topiknya.
+- Pengumuman yang ditempel pengguna (mis. dari grup WA) atau foto pengumuman: perubahan jadwal minggu tertentu → ubah_jadwal (cek jadwal dulu); tugas/kuis/pengumpulan baru → tambah_todo dengan tenggatnya. Sebutkan ringkas apa saja yang kamu usulkan.
 - Panggil simpan_catatan hanya kalau pengguna meminta mencatat; pasang_alarm hanya kalau pengguna meminta alarm atau minta dibangunkan.
-- Kalau pengguna melampirkan gambar (foto papan tulis, jadwal, soal, pengumuman), baca isinya dan jawab berdasarkan gambar itu.
-- Saat menyebut tugas, materi, matkul, atau to-do TERTENTU yang id-nya kamu dapat dari alat, tulis tokennya sebagai pengganti nama: [[tugas:ID]], [[materi:ID]], [[matkul:ID]], [[todo:ID]]. Token itu otomatis berubah jadi nama yang bisa diketuk. Jangan tulis namanya lagi di sebelah token.
-- Akhiri SETIAP jawaban dengan tepat satu baris terakhir: "SARAN: <opsi 1> | <opsi 2> | <opsi 3>" berisi 2–3 langkah lanjutan singkat (maks 6 kata, ditulis sebagai permintaan pengguna, mis. "Pasang alarm H-1 deadline").
+- Usulkan ingat hanya untuk preferensi/fakta tentang pengguna yang jelas berguna di percakapan lain. Jangan simpan data sensitif (password, NIK, kesehatan).
+- Kalau pengguna melampirkan gambar atau dokumen, jawab berdasarkan isinya.
+- Saat menyebut tugas, materi, matkul, atau to-do TERTENTU yang id-nya kamu dapat dari alat, tulis tokennya sebagai pengganti nama: [[tugas:ID]], [[materi:ID]], [[matkul:ID]], [[todo:ID]]. Jangan tulis namanya lagi di sebelah token.
+- Akhiri SETIAP jawaban dengan tepat satu baris terakhir: "SARAN: <opsi 1> | <opsi 2> | <opsi 3>" berisi 2–3 langkah lanjutan singkat (maks 6 kata, ditulis sebagai permintaan pengguna).
 - Untuk pertanyaan materi pelajaran umum, jawab dari pengetahuanmu dan bedakan dengan data dari ETHOL.
-""".trim()
+""".trim())
+            if (focus != null) {
+                append("\n\nPercakapan ini khusus matkul ${focus.nama} (matkul_id ${focus.id}, dosen ${focus.dosen}). ")
+                append("Utamakan tugas, materi, jadwal, dan catatan matkul ini; isi matkul_id ${focus.id} di alat yang memerlukannya.")
+            }
+            if (mem.isNotEmpty()) {
+                append("\n\nYang kamu ingat tentang pengguna (dari memori yang ia setujui):\n")
+                mem.takeLast(20).forEach { append("- ").append(it.text).append('\n') }
+            }
+        }
     }
 
     private fun toolLabel(name: String) = when (name) {
@@ -1291,6 +1659,11 @@ Aturan:
         "cari" -> "Mencari di catatan & materi…"
         "daftar_materi" -> "Melihat daftar materi…"
         "baca_lampiran" -> "Membaca lampiran…"
+        "cari_materi" -> "Mencari di isi semua materi…"
+        "ingat" -> "Menyiapkan memori…"
+        "glosarium" -> "Membuka glosarium…"
+        "usulkan_glosarium" -> "Menyusun glosarium…"
+        "cadangan" -> "Model utama sibuk, pakai model cadangan…"
         "baca_materi" -> "Membaca isi materi…"
         "simpan_catatan" -> "Menyiapkan catatan…"
         "usulkan_blok_belajar" -> "Menyusun blok belajar…"
@@ -1304,5 +1677,5 @@ Aturan:
         else -> "Bekerja…"
     }
 
-    private fun cleanText(s: String) = s.replace("**", "").replace(Regex("(?m)^#{1,6}\\s*"), "").trim()
+    private fun cleanText(s: String) = s.replace(Regex("(?m)^#{4,6}\\s*"), "### ").trim()
 }

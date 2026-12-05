@@ -137,6 +137,7 @@ object BackupExtras {
         "anotasi" to Annots.exportJson(ctx),
         "belajar" to Learn.exportJson(),
         "rekaman" to Recordings.exportJson(),
+        "ai" to AiStore.exportJson(),
     )
 
     fun restore(ctx: android.content.Context, x: Map<String, String>) {
@@ -146,5 +147,6 @@ object BackupExtras {
         x["anotasi"]?.let { runCatching { Annots.importJson(ctx, it) } }
         x["belajar"]?.let { runCatching { Learn.importJson(it) } }
         x["rekaman"]?.let { runCatching { Recordings.importJson(it) } }
+        x["ai"]?.let { runCatching { AiStore.importJson(it) } }
     }
 }

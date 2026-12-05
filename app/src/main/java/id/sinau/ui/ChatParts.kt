@@ -29,6 +29,8 @@ import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -66,14 +68,19 @@ private fun kindIcon(kind: String): ImageVector = when (kind) {
     "kuis" -> Icons.Rounded.Quiz
     "glosarium" -> Icons.Rounded.Description
     "tugas" -> Icons.Outlined.TaskAlt
-    "materi" -> Icons.Rounded.Description
+    "materi", "hal" -> Icons.Rounded.Description
     "kehadiran", "jadwal_src" -> Icons.Outlined.CalendarMonth
     else -> Icons.Outlined.Edit
 }
 
 /** Kartu aksi usulan AI. Tidak ada yang berubah sebelum "Setujui" ditekan. */
 @Composable
-fun ActionCards(actions: List<PendingAction>, onDecide: (Int, Boolean) -> Unit, onApproveAll: () -> Unit) {
+fun ActionCards(
+    actions: List<PendingAction>,
+    onDecide: (Int, Boolean) -> Unit,
+    onApproveAll: () -> Unit,
+    onUndo: (Int) -> Unit = {},
+) {
     Column(Modifier.widthIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         actions.forEachIndexed { i, a ->
             val bg = when (a.kind) {
@@ -99,7 +106,19 @@ fun ActionCards(actions: List<PendingAction>, onDecide: (Int, Boolean) -> Unit, 
                         PillButton("Setujui", onClick = { onDecide(i, true) }, primary = true)
                         PillButton("Tolak", onClick = { onDecide(i, false) }, container = Tok.Card, content = Tok.Ink)
                     }
-                    PendingAction.DONE -> Text("✓ ${a.result ?: "Disetujui"}", style = MaterialTheme.typography.labelLarge, color = Tok.GreenInk)
+                    PendingAction.DONE -> Column {
+                        Text("✓ ${a.result ?: "Disetujui"}", style = MaterialTheme.typography.labelLarge, color = Tok.GreenInk)
+                        val canUndo = a.logId != null && id.sinau.data.AiStore.entry(a.logId)?.undo != null
+                        if (canUndo) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Batalkan", style = MaterialTheme.typography.labelLarge, color = Tok.Ink,
+                                modifier = Modifier.clip(CircleShape).background(Tok.Card).clickable { onUndo(i) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    PendingAction.UNDONE -> Text("↩ Dibatalkan", style = MaterialTheme.typography.labelLarge, color = Tok.Ink3)
                     PendingAction.REJECTED -> Text("Ditolak", style = MaterialTheme.typography.labelLarge, color = Tok.Ink3)
                     else -> Text("Gagal: ${a.result.orEmpty()}", style = MaterialTheme.typography.labelLarge, color = Tok.PinkInk)
                 }
@@ -225,13 +244,23 @@ fun MentionPicker(vm: AppViewModel, onDismiss: () -> Unit) {
 
 /** Kolom tulis: lampirkan gambar, sebut (@) item, bicara (suara → teks), kirim. */
 @Composable
-fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enabled: Boolean, onSend: () -> Unit) {
+fun Composer(
+    vm: AppViewModel,
+    value: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    onStop: (() -> Unit)? = null,
+    quick: List<String> = emptyList(),
+    onEditQuick: () -> Unit = {},
+    onSend: () -> Unit,
+) {
     val ctx = LocalContext.current
     val atts by vm.attachments.collectAsStateWithLifecycle()
     val refs by vm.mentions.collectAsStateWithLifecycle()
     val docs by vm.docAttachments.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
+    var showQuick by remember { mutableStateOf(false) }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.attachImage(uri)
     }
@@ -245,6 +274,29 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
     if (picking) MentionPicker(vm) { picking = false }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        if (showQuick && enabled && quick.isNotEmpty()) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quick.forEach { q ->
+                    Text(
+                        q, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                        modifier = Modifier.clip(CircleShape).background(Tok.BlueSoft).clickable {
+                            showQuick = false
+                            vm.sendAi(q)
+                        }.padding(horizontal = 14.dp, vertical = 9.dp),
+                    )
+                }
+                Text(
+                    "Atur…", style = MaterialTheme.typography.labelLarge, color = Tok.Ink2,
+                    modifier = Modifier.clip(CircleShape).background(Tok.Surface).clickable {
+                        showQuick = false
+                        onEditQuick()
+                    }.padding(horizontal = 14.dp, vertical = 9.dp),
+                )
+            }
+        }
         if (atts.isNotEmpty() || refs.isNotEmpty() || docs.isNotEmpty()) {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
@@ -291,6 +343,10 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
             }
             Spacer(Modifier.width(6.dp))
             SmallRound(Icons.Rounded.AlternateEmail, "Sebut tugas atau materi") { picking = true }
+            if (quick.isNotEmpty() && value.isBlank()) {
+                Spacer(Modifier.width(6.dp))
+                SmallRound(Icons.Rounded.Bolt, "Tanya cepat") { showQuick = !showQuick }
+            }
             Spacer(Modifier.width(8.dp))
             BasicTextField(
                 value = value, onValueChange = onChange, maxLines = 5,
@@ -307,7 +363,12 @@ fun Composer(vm: AppViewModel, value: String, onChange: (String) -> Unit, enable
             )
             Spacer(Modifier.width(8.dp))
             val can = enabled && (value.isNotBlank() || atts.isNotEmpty() || docs.isNotEmpty())
-            if (!can && enabled && value.isBlank()) {
+            if (onStop != null) {
+                Box(
+                    Modifier.size(52.dp).clip(CircleShape).background(Tok.Ink).clickable(onClickLabel = "Hentikan jawaban", onClick = onStop),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Rounded.Stop, "Hentikan", tint = Tok.OnInk, modifier = Modifier.size(24.dp)) }
+            } else if (!can && enabled && value.isBlank()) {
                 Box(
                     Modifier.size(52.dp).clip(CircleShape).background(Tok.Surface).clickable {
                         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -371,7 +432,15 @@ private fun SmallRound(icon: ImageVector, desc: String, onClick: () -> Unit) {
     ) { Icon(icon, desc, modifier = Modifier.size(20.dp)) }
 }
 
-/** Buka rujukan dari chat (tugas, materi, matkul, kehadiran, alarm, to-do, jadwal). */
+/** Buka tautan "sinau:jenis/ref" dari teks jawaban AI. */
+fun openSinauLink(ctx: android.content.Context, vm: AppViewModel, nav: Nav, url: String) {
+    val body = url.removePrefix("sinau:")
+    val kind = body.substringBefore('/')
+    val ref = body.substringAfter('/', "")
+    openSource(ctx, vm, nav, SourceRef(kind, ref.ifEmpty { null }, ""))
+}
+
+/** Buka rujukan dari chat (tugas, materi, matkul, kehadiran, alarm, to-do, jadwal, halaman materi). */
 fun openSource(ctx: android.content.Context, vm: AppViewModel, nav: Nav, r: SourceRef) {
     when (r.kind) {
         "tugas" -> r.ref?.toIntOrNull()?.let { nav.task(it) } ?: nav.open("tugas")
@@ -380,6 +449,16 @@ fun openSource(ctx: android.content.Context, vm: AppViewModel, nav: Nav, r: Sour
             val m = vm.materi.value.firstOrNull { "${it.courseId}/${it.id}" == r.ref }
             val url = m?.url
             if (m != null && url != null) openMaterial(ctx, vm, nav, url, "materi/${m.courseId}", m.title) else nav.open("materi")
+        }
+        "hal" -> {
+            // ref = "courseId/materiId:halaman"
+            val ref = r.ref.orEmpty()
+            val key = ref.substringBeforeLast(':')
+            val page = ref.substringAfterLast(':', "1").toIntOrNull() ?: 1
+            val m = vm.materi.value.firstOrNull { "${it.courseId}/${it.id}" == key }
+            val url = m?.url
+            if (m != null && url != null) openMaterial(ctx, vm, nav, url, "materi/${m.courseId}", m.title, page = (page - 1).coerceAtLeast(0))
+            else nav.open("materi")
         }
         "kehadiran" -> nav.kehadiran()
         "alarm" -> nav.alarms()

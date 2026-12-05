@@ -24,6 +24,8 @@ class SinauApp : Application() {
         id.sinau.data.Study.init(this)
         id.sinau.data.Learn.init(this)
         id.sinau.data.Recordings.init(this)
+        id.sinau.data.AiStore.init(this)
+        id.sinau.ai.AiUsage.init(this)
         id.sinau.data.Holidays.init(this)
         id.sinau.data.CourseInfo.init(this)
         id.sinau.system.AutoBackup.schedule(this)

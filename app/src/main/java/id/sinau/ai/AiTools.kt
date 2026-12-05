@@ -53,6 +53,10 @@ class AiTools(
     private val readAttached: suspend (DocRef) -> String = { "" },
     /** Glosarium yang sudah disimpan pengguna. */
     private val glossary: () -> List<id.sinau.data.Term> = { emptyList() },
+    /** Memori pribadi yang sudah disimpan (untuk mencegah duplikat). */
+    private val memory: () -> List<id.sinau.data.MemoryItem> = { emptyList() },
+    /** Cari kata di ISI semua materi yang sudah diunduh: (kata, matkul?) → hasil. */
+    private val searchMateri: suspend (String, String?) -> JsonElement = { _, _ -> JsonArray(emptyList()) },
 ) {
     val spec: JsonArray = buildJsonArray {
         tool("ringkas_hari_ini", "Ringkasan hari ini: kuliah, tugas belum dikumpulkan, ujian 7 hari ke depan, presensi tidak tercatat.",
@@ -99,6 +103,15 @@ class AiTools(
                     }
                 },
             ), listOf("istilah"))
+        tool("ingat", "USULKAN menyimpan hal tentang pengguna ke memori jangka panjang (pengguna yang menyetujui). " +
+            "Pakai bila pengguna menyebut preferensi/fakta yang berguna di percakapan lain (mis. 'aku suka belajar malam', 'aku kelas 2 D4 IT B'), atau meminta 'ingat ...'.",
+            mapOf("isi" to prop("string", "Satu kalimat singkat sudut pandang orang ketiga, mis. 'Suka belajar malam setelah jam 8'")),
+            listOf("isi"))
+        tool("cari_materi", "Cari kata/frasa di ISI semua file materi yang sudah diunduh (bukan hanya judul). Hasil: materi, halaman, cuplikan, dan kode materi untuk dikutip.",
+            mapOf(
+                "kata" to prop("string", "Kata atau frasa yang dicari"),
+                "matkul" to prop("string", "Opsional, sebagian nama matkul"),
+            ), listOf("kata"))
         tool("glosarium", "Cari istilah di glosarium yang sudah disimpan pengguna (arti + sumber halaman).",
             mapOf(
                 "kata" to prop("string", "Opsional, istilah yang dicari"),
@@ -215,6 +228,11 @@ class AiTools(
                 "baca_materi" -> readDoc(d, a.str("judul").orEmpty(), a.str("matkul"), a.int("bagian") ?: 1)
                 "baca_lampiran" -> readAttachment(a.str("nama").orEmpty(), a.int("bagian") ?: 1)
                 "usulkan_glosarium" -> proposeGlossary(d, a)
+                "ingat" -> remember(a)
+                "cari_materi" -> {
+                    val q = a.str("kata") ?: return err("kata kosong").toString()
+                    searchMateri(q, a.str("matkul"))
+                }
                 "glosarium" -> glossaryLookup(d, a.str("kata"), a.str("matkul"))
                 "simpan_catatan" -> note(a)
                 "pasang_alarm" -> alarm(a)
@@ -279,10 +297,20 @@ class AiTools(
     private fun addTodos(d: AppData, a: JsonObject): JsonObject {
         val arr = a["item"] as? JsonArray ?: return err("item kosong")
         var n = 0
+        val skipped = mutableListOf<String>()
+        val warn = mutableListOf<String>()
+        fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        val open = todos().filter { !it.done }
         arr.take(10).forEach { el ->
             val o = el as? JsonObject ?: return@forEach
             val judul = o.str("judul") ?: return@forEach
             val due = o.str("tenggat")?.let(::parseDt)?.atZone(WIB)?.toInstant()?.toEpochMilli()
+            // Cek dulu: to-do yang sama (judul mirip & belum selesai) tidak diusulkan lagi.
+            if (open.any { norm(it.title) == norm(judul) }) {
+                skipped += "\"$judul\" sudah ada di to-do"
+                return@forEach
+            }
+            if (due != null && due < System.currentTimeMillis()) warn += "tenggat \"$judul\" sudah lewat"
             val cid = o.int("matkul_id")?.takeIf { d.byId.containsKey(it) }
             val alarm = (o["alarm"] as? JsonPrimitive)?.booleanOrNull == true
             val detail = listOfNotNull(
@@ -300,8 +328,12 @@ class AiTools(
             }))
             n++
         }
-        if (n == 0) return err("Tidak ada item yang valid")
-        return buildJsonObject { put("status", "$n to-do diusulkan; menunggu pengguna menekan Setujui") }
+        if (n == 0) return err(if (skipped.isNotEmpty()) "Tidak ada yang baru: ${skipped.joinToString("; ")}" else "Tidak ada item yang valid")
+        return buildJsonObject {
+            put("status", "$n to-do diusulkan; menunggu pengguna menekan Setujui")
+            if (skipped.isNotEmpty()) putJsonArray("dilewati") { skipped.forEach { add(it) } }
+            if (warn.isNotEmpty()) putJsonArray("peringatan") { warn.forEach { add(it) } }
+        }
     }
 
     private fun makeDeck(d: AppData, a: JsonObject): JsonObject {
@@ -367,6 +399,24 @@ class AiTools(
                 return@forEach
             }
             val day = { x: LocalDate -> "${dayName(x)} ${dateLabel(x)}" }
+            // Cek dulu sebelum mengusulkan.
+            val origin = classesOn(tgl, d.slots, d.byId, d.changes).firstOrNull { it.course.id == course.id }
+            if (jenis != "tambah" && origin == null) {
+                problems += "${course.nama} tidak ada kuliah pada ${day(tgl)} (cek alat jadwal)"
+                return@forEach
+            }
+            if (d.changes.any { it.courseId == course.id && it.date == tgl.toString() && it.kind == jenis }) {
+                problems += "perubahan ${course.nama} ${day(tgl)} sudah tercatat"
+                return@forEach
+            }
+            val warnings = mutableListOf<String>()
+            if (jenis != "batal") {
+                val target = if (jenis == "pindah") baru ?: tgl else tgl
+                val st = mulai?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() } ?: origin?.start?.toLocalTime()
+                val en = selesai?.let { runCatching { LocalTime.parse(it.padStart(5, '0')) }.getOrNull() }
+                    ?: origin?.end?.toLocalTime() ?: st?.plusMinutes(100)
+                if (st != null && en != null) warnings += clashes(d, target, st, en, course.id)
+            }
             val title = when (jenis) {
                 "batal" -> "${course.nama} ditiadakan"
                 "tambah" -> "Kuliah tambahan ${course.nama}"
@@ -380,7 +430,9 @@ class AiTools(
                 },
                 o.str("ruang"),
                 o.str("catatan"),
+                if (warnings.isNotEmpty()) "⚠ " + warnings.joinToString("; ") else null,
             ).joinToString(" · ")
+            if (warnings.isNotEmpty()) problems += "${course.nama}: ${warnings.joinToString("; ")} (tetap diusulkan, beri tahu pengguna)"
             onAction(PendingAction("jadwal", title, detail, buildJsonObject {
                 put("courseId", course.id)
                 put("kind", jenis)
@@ -396,8 +448,35 @@ class AiTools(
         }
         return buildJsonObject {
             put("status", "$n perubahan diusulkan; menunggu pengguna menekan Setujui")
-            if (problems.isNotEmpty()) putJsonArray("dilewati") { problems.forEach { add(it) } }
+            if (problems.isNotEmpty()) putJsonArray("catatan_cek") { problems.forEach { add(it) } }
         }
+    }
+
+    /** Kuliah/ujian lain yang bentrok dengan [st]–[en] pada [date]. */
+    private fun clashes(d: AppData, date: LocalDate, st: LocalTime, en: LocalTime, exceptCourse: Int?): List<String> {
+        val out = mutableListOf<String>()
+        classesOn(date, d.slots, d.byId, d.changes).forEach { c ->
+            if (c.course.id == exceptCourse) return@forEach
+            val cs = c.start.toLocalTime()
+            val ce = c.end.toLocalTime()
+            if (st < ce && cs < en) out += "bentrok dengan ${c.course.nama} ${cs.format(hm)}–${ce.format(hm)}"
+        }
+        d.exams.forEach { e ->
+            val s = e.start?.let { at(it) } ?: return@forEach
+            if (s.toLocalDate() != date) return@forEach
+            val ee = e.end?.let { at(it).toLocalTime() } ?: s.toLocalTime().plusMinutes(90)
+            if (st < ee && s.toLocalTime() < en) out += "bentrok dengan ujian ${d.byId[e.courseId]?.nama.orEmpty()} ${s.format(hm)}"
+        }
+        return out
+    }
+
+    private fun remember(a: JsonObject): JsonObject {
+        val isi = a.str("isi")?.trim()?.take(300) ?: return err("isi kosong")
+        fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        if (memory().any { norm(it.text) == norm(isi) }) return err("Sudah ada di memori.")
+        onAction(PendingAction("ingat", "Ingat: $isi", "Disimpan di memori Blek; bisa dihapus di Pengaturan → Memori Blek.",
+            buildJsonObject { put("isi", isi) }))
+        return pending("Ingat: $isi")
     }
 
     private fun taskJson(t: Task, d: AppData, now: ZonedDateTime) = buildJsonObject {
@@ -629,6 +708,8 @@ class AiTools(
         val p = part.coerceIn(1, total)
         return buildJsonObject {
             put("judul", m.title)
+            put("kode", "${m.courseId}/${m.id}")
+            put("kutip", "tulis [[hal:${m.courseId}/${m.id}:NOMOR_HALAMAN]] saat mengutip isi materi ini")
             put("file", fileNameOf(m.url.orEmpty()))
             put("matkul", d.byId[m.courseId]?.nama ?: "-")
             put("bagian", p)
@@ -721,7 +802,11 @@ class AiTools(
         if (ms <= System.currentTimeMillis()) return err("Waktunya sudah lewat")
         val label = a.str("judul") ?: "Alarm"
         val z = at(ms)
-        val title = "Pasang alarm ${dayName(z.toLocalDate())} ${dateLabel(z.toLocalDate())} ${z.format(hm)}"
+        val when_ = "${dayName(z.toLocalDate())} ${dateLabel(z.toLocalDate())} ${z.format(hm)}"
+        // Cek dulu: jangan usulkan alarm kembar.
+        val twin = alarmList().mapNotNull { it as? JsonObject }.firstOrNull { it.str("waktu") == when_ }
+        if (twin != null) return err("Sudah ada alarm pada $when_ (${twin.str("judul").orEmpty()}). Tidak perlu dipasang lagi.")
+        val title = "Pasang alarm $when_"
         onAction(PendingAction("alarm", title, label, buildJsonObject { put("judul", label); put("at", ms) }))
         return pending(title)
     }
@@ -741,6 +826,11 @@ class AiTools(
             )
         }.take(14)
         if (blocks.isEmpty()) return err("Format waktu tidak valid; pakai YYYY-MM-DDTHH:mm")
+        val clash = blocks.flatMap { b ->
+            val s = at(b.start)
+            clashes(data(), s.toLocalDate(), s.toLocalTime(), at(b.end).toLocalTime(), null).map { "${b.title}: $it" }
+        }
+        if (clash.isNotEmpty()) return err("Ada blok yang bentrok, susun ulang: ${clash.take(4).joinToString("; ")}")
         onProposal(blocks)
         onAction(PendingAction(
             "blok", "Tambah ${blocks.size} blok belajar ke kalender",

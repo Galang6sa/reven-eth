@@ -254,7 +254,8 @@ fun DocViewerScreen(
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(path) {
         val d = withContext(Dispatchers.IO) { PdfDoc.open(file) }
-        if (d == null) failed = true else doc = d
+        failed = d == null
+        doc = d
     }
     DisposableEffect(path) { onDispose { doc?.close() } }
 

@@ -13,12 +13,15 @@ data class PendingAction(
     val payload: JsonObject,
     val state: Int = PENDING,
     val result: String? = null,
+    /** id entri riwayat aksi (untuk Batalkan) setelah dijalankan. */
+    val logId: String? = null,
 ) {
     companion object {
         const val PENDING = 0
         const val DONE = 1
         const val REJECTED = 2
         const val FAILED = 3
+        const val UNDONE = 4
     }
 }
 
@@ -39,9 +42,12 @@ data class ChatExtras(
     val suggestions: List<String> = emptyList(),
     val images: List<String> = emptyList(),
     val docs: List<DocRef> = emptyList(),
+    /** Instruksi lengkap yang dikirim ke AI bila beda dari teks gelembung (untuk "Ulangi jawaban"). */
+    val prompt: String? = null,
 ) {
     val isEmpty: Boolean
-        get() = blocks == null && actions.isEmpty() && sources.isEmpty() && suggestions.isEmpty() && images.isEmpty() && docs.isEmpty()
+        get() = blocks == null && actions.isEmpty() && sources.isEmpty() && suggestions.isEmpty() && images.isEmpty() &&
+            docs.isEmpty() && prompt == null
 }
 
 object ChatCodec {
@@ -79,6 +85,7 @@ object ChatCodec {
                         put("payload", a.payload)
                         put("state", a.state)
                         a.result?.let { put("result", it) }
+                        a.logId?.let { put("log", it) }
                     }
                 }
             }
@@ -93,6 +100,7 @@ object ChatCodec {
             }
             if (x.suggestions.isNotEmpty()) putJsonArray("saran") { x.suggestions.forEach { add(it) } }
             if (x.images.isNotEmpty()) putJsonArray("gambar") { x.images.forEach { add(it) } }
+            x.prompt?.let { put("prompt", it) }
             if (x.docs.isNotEmpty()) putJsonArray("dokumen") {
                 x.docs.forEach { d ->
                     addJsonObject {
@@ -122,6 +130,7 @@ object ChatCodec {
                     a["payload"] as? JsonObject ?: JsonObject(emptyMap()),
                     (a["state"] as? JsonPrimitive)?.intOrNull ?: PendingAction.PENDING,
                     a.s("result"),
+                    a.s("log"),
                 )
             }.orEmpty(),
             sources = (o["sumber"] as? JsonArray)?.mapNotNull { e ->
@@ -130,6 +139,7 @@ object ChatCodec {
             }.orEmpty(),
             suggestions = (o["saran"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
             images = (o["gambar"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+            prompt = o.s("prompt"),
             docs = (o["dokumen"] as? JsonArray)?.mapNotNull { e ->
                 val d = e as? JsonObject ?: return@mapNotNull null
                 DocRef(d.s("name").orEmpty(), d.s("path") ?: return@mapNotNull null, (d["parts"] as? JsonPrimitive)?.intOrNull ?: 1)

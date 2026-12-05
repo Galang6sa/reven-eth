@@ -44,10 +44,12 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
     var baseUrl by remember(saved) { mutableStateOf(saved.baseUrl) }
     var key by remember(saved) { mutableStateOf(saved.apiKey) }
     var model by remember(saved) { mutableStateOf(saved.model) }
+    var fallback by remember(saved) { mutableStateOf(saved.fallbackModel) }
+    var saver by remember(saved) { mutableStateOf(saved.saver) }
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val draft = AiConfig(provider.name, baseUrl.trim(), model.trim(), key.trim())
+    val draft = AiConfig(provider.name, baseUrl.trim(), model.trim(), key.trim(), fallback.trim(), saver)
     val calPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.all { it }) vm.setCalendar(true) else status = "Izin kalender ditolak."
     }
@@ -88,6 +90,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                             provider = p
                             if (p != AiProvider.Lainnya) baseUrl = p.baseUrl
                             model = p.defaultModel
+                            fallback = ""
                             models = emptyList()
                         }
                     }
@@ -112,6 +115,38 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                         models.forEach { m -> ChoiceChip(m, m == model, Tok.Blue) { model = m } }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                Field("Model cadangan (opsional)", fallback) { fallback = it }
+                Text(
+                    "Dipakai otomatis kalau model utama sibuk atau kena batas pemakaian.",
+                    style = MaterialTheme.typography.labelMedium, color = Tok.Ink3, modifier = Modifier.padding(top = 4.dp),
+                )
+                if (models.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        models.filter { it != model }.forEach { m -> ChoiceChip(m, m == fallback, Tok.Green) { fallback = if (fallback == m) "" else m } }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Hemat kuota", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Jawaban lebih singkat, riwayat chat lebih cepat diringkas, hasil alat dipotong, tanpa judul chat dari AI.",
+                            style = MaterialTheme.typography.bodySmall, color = Tok.Ink2,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(
+                        checked = saver, onCheckedChange = { saver = it },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Tok.OnInk, checkedTrackColor = Tok.Ink),
+                    )
+                }
+                val (req, tok) = remember(status) { id.sinau.ai.AiUsage.today(ctx) }
+                Text(
+                    "Hari ini: $req permintaan" + if (tok > 0) " · ±${"%,d".format(tok).replace(',', '.')} token" else "",
+                    style = MaterialTheme.typography.labelMedium, color = Tok.Ink3, modifier = Modifier.padding(top = 8.dp),
+                )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("Muat model", container = Tok.Card, content = Tok.Ink, onClick = {
@@ -134,6 +169,12 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
                 }
+            }
+        }
+        item {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton("Memori Blek", container = Tok.Surface, content = Tok.Ink, onClick = { nav.memory() })
+                PillButton("Riwayat aksi AI", container = Tok.Surface, content = Tok.Ink, onClick = { nav.aiLog() })
             }
         }
         item {
@@ -363,7 +404,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
         }
         item {
             Text(
-                "Sinau v1.2 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
+                "Sinau v1.3 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
                 color = Tok.Ink3, modifier = Modifier.padding(start = 4.dp),
             )
         }

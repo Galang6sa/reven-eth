@@ -57,6 +57,7 @@ abstract class ChatDao {
     @Query("UPDATE ChatMessage SET proposal = :extras WHERE id = :id") abstract suspend fun setExtras(id: Long, extras: String?)
 
     @Query("DELETE FROM ChatMessage WHERE threadId = :id") abstract suspend fun deleteMessages(id: Long)
+    @Query("DELETE FROM ChatMessage WHERE id = :id") abstract suspend fun deleteMessage(id: Long)
     @Query("DELETE FROM ChatThread WHERE id = :id") abstract suspend fun deleteThreadRow(id: Long)
 
     @Transaction

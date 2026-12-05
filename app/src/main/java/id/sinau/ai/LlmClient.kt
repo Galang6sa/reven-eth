@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import id.sinau.data.CryptoBox
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -24,6 +25,10 @@ data class AiConfig(
     val baseUrl: String = AiProvider.Gemini.baseUrl,
     val model: String = AiProvider.Gemini.defaultModel,
     val apiKey: String = "",
+    /** Dipakai otomatis bila model utama sibuk/kena batas (penyedia & API key sama). */
+    val fallbackModel: String = "",
+    /** Mode hemat kuota: riwayat lebih pendek, ringkasan lebih cepat, tanpa judul AI. */
+    val saver: Boolean = false,
 ) {
     val ready: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank()
 }
@@ -39,7 +44,11 @@ data class ChatMsg(
     val extras: ChatExtras = ChatExtras(),
 )
 
-class LlmError(message: String) : Exception(message)
+/** [code] = status HTTP (0 bila bukan galat HTTP). */
+class LlmError(message: String, val code: Int = 0) : Exception(message) {
+    /** Galat yang layak dicoba ulang dengan model cadangan. */
+    val transient: Boolean get() = code == 429 || code == 404 || code >= 500
+}
 
 /** Konfigurasi AI; API key dienkripsi dengan kunci Android Keystore yang sama dengan cookie ETHOL. */
 class AiSettings(context: Context) {
@@ -55,6 +64,8 @@ class AiSettings(context: Context) {
             baseUrl = prefs.getString("base", null) ?: d.baseUrl,
             model = prefs.getString("model", null) ?: d.model,
             apiKey = key,
+            fallbackModel = prefs.getString("fallback", null).orEmpty(),
+            saver = prefs.getBoolean("saver", false),
         )
     }
 
@@ -63,9 +74,39 @@ class AiSettings(context: Context) {
             .putString("provider", c.provider)
             .putString("base", c.baseUrl)
             .putString("model", c.model)
+            .putString("fallback", c.fallbackModel.trim())
+            .putBoolean("saver", c.saver)
         if (c.apiKey.isBlank()) e.remove("key")
         else e.putString("key", Base64.encodeToString(CryptoBox.encrypt(c.apiKey.toByteArray()), Base64.NO_WRAP))
         e.apply()
+    }
+}
+
+/** Pemakaian AI per hari (jumlah permintaan & token yang dilaporkan penyedia), untuk ditampilkan di Pengaturan. */
+object AiUsage {
+    private var prefs: android.content.SharedPreferences? = null
+    fun init(ctx: Context) {
+        prefs = ctx.applicationContext.getSharedPreferences("sinau_ai_usage", Context.MODE_PRIVATE)
+    }
+
+    private fun today() = java.time.LocalDate.now(id.sinau.WIB).toString()
+
+    @Synchronized
+    fun record(tokens: Int) {
+        val p = prefs ?: return
+        val d = today()
+        val sameDay = p.getString("day", null) == d
+        p.edit()
+            .putString("day", d)
+            .putInt("req", (if (sameDay) p.getInt("req", 0) else 0) + 1)
+            .putInt("tok", (if (sameDay) p.getInt("tok", 0) else 0) + tokens.coerceAtLeast(0))
+            .apply()
+    }
+
+    /** (permintaan, token) hari ini. */
+    fun today(ctx: Context): Pair<Int, Int> {
+        val p = prefs ?: ctx.getSharedPreferences("sinau_ai_usage", Context.MODE_PRIVATE)
+        return if (p.getString("day", null) == today()) p.getInt("req", 0) to p.getInt("tok", 0) else 0 to 0
     }
 }
 
@@ -93,27 +134,131 @@ class LlmClient {
     suspend fun models(cfg: AiConfig): List<String> = withContext(Dispatchers.IO) {
         http.newCall(request(cfg, "models").get().build()).execute().use { r ->
             val body = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw LlmError(errorText(r.code, body))
+            if (!r.isSuccessful) throw LlmError(errorText(r.code, body), r.code)
             val data = json.parseToJsonElement(body).jsonObject["data"] as? JsonArray ?: JsonArray(emptyList())
             data.mapNotNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull?.removePrefix("models/") }
                 .distinct().sorted()
         }
     }
 
-    suspend fun complete(cfg: AiConfig, messages: List<JsonObject>, tools: JsonArray?): JsonObject = withContext(Dispatchers.IO) {
-        val payload = buildJsonObject {
-            put("model", cfg.model.trim())
-            put("messages", JsonArray(messages))
-            if (tools != null) {
-                put("tools", tools)
-                put("tool_choice", "auto")
+    private fun payload(cfg: AiConfig, messages: List<JsonObject>, tools: JsonArray?, maxTokens: Int?, stream: Boolean) = buildJsonObject {
+        put("model", cfg.model.trim())
+        put("messages", JsonArray(messages))
+        if (tools != null) {
+            put("tools", tools)
+            put("tool_choice", "auto")
+        }
+        maxTokens?.let { put("max_tokens", it) }
+        if (stream) put("stream", true)
+    }
+
+    private fun usageOf(o: JsonObject?): Int {
+        val u = o?.get("usage") as? JsonObject ?: return 0
+        return (u["total_tokens"] as? JsonPrimitive)?.intOrNull
+            ?: (((u["prompt_tokens"] as? JsonPrimitive)?.intOrNull ?: 0) + ((u["completion_tokens"] as? JsonPrimitive)?.intOrNull ?: 0))
+    }
+
+    suspend fun complete(cfg: AiConfig, messages: List<JsonObject>, tools: JsonArray?, maxTokens: Int? = null): JsonObject =
+        withContext(Dispatchers.IO) {
+            val body = payload(cfg, messages, tools, maxTokens, false)
+            http.newCall(request(cfg, "chat/completions").post(body.toString().toRequestBody(jsonType)).build()).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                if (!r.isSuccessful) throw LlmError(errorText(r.code, text), r.code)
+                val root = json.parseToJsonElement(text).jsonObject
+                AiUsage.record(usageOf(root))
+                val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
+                choice?.get("message") as? JsonObject ?: throw LlmError("Respons AI kosong.")
             }
         }
-        http.newCall(request(cfg, "chat/completions").post(payload.toString().toRequestBody(jsonType)).build()).execute().use { r ->
-            val body = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw LlmError(errorText(r.code, body))
-            val choice = (json.parseToJsonElement(body).jsonObject["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
-            choice?.get("message") as? JsonObject ?: throw LlmError("Respons AI kosong.")
+
+    /**
+     * Sama seperti [complete] tapi teks dikirim bertahap ke [onDelta] (Server-Sent Events).
+     * Potongan tool_calls digabung lagi jadi pesan utuh. Bila penyedia tidak mendukung streaming, pakai [complete].
+     */
+    suspend fun stream(
+        cfg: AiConfig,
+        messages: List<JsonObject>,
+        tools: JsonArray?,
+        onDelta: (String) -> Unit,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val body = payload(cfg, messages, tools, null, true)
+        val call = http.newCall(request(cfg, "chat/completions").header("Accept", "text/event-stream")
+            .post(body.toString().toRequestBody(jsonType)).build())
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        val handle = job?.invokeOnCompletion { if (it != null) call.cancel() }
+        try {
+            call.execute().use { r ->
+                if (!r.isSuccessful) {
+                    val text = r.body?.string().orEmpty()
+                    throw LlmError(errorText(r.code, text), r.code)
+                }
+                val type = r.header("Content-Type").orEmpty()
+                val src = r.body?.source() ?: throw LlmError("Respons AI kosong.")
+                if (!type.contains("event-stream")) {
+                    // Penyedia mengabaikan "stream": jawabannya JSON biasa.
+                    val root = json.parseToJsonElement(src.readUtf8()).jsonObject
+                    AiUsage.record(usageOf(root))
+                    val msg = ((root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("message") as? JsonObject
+                        ?: throw LlmError("Respons AI kosong.")
+                    contentText(msg["content"]).takeIf { it.isNotEmpty() }?.let(onDelta)
+                    return@withContext msg
+                }
+                val content = StringBuilder()
+                val calls = sortedMapOf<Int, Triple<StringBuilder, StringBuilder, StringBuilder>>() // id, name, args
+                var tokens = 0
+                while (true) {
+                    ensureActive()
+                    val line = src.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data == "[DONE]") break
+                    if (data.isEmpty()) continue
+                    val obj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
+                    (obj["error"] as? JsonObject)?.let { e ->
+                        throw LlmError(((e["message"] as? JsonPrimitive)?.contentOrNull ?: "Error dari penyedia AI.").take(200),
+                            (e["code"] as? JsonPrimitive)?.intOrNull ?: 0)
+                    }
+                    usageOf(obj).takeIf { it > 0 }?.let { tokens = it }
+                    val delta = ((obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("delta") as? JsonObject ?: continue
+                    val piece = contentText(delta["content"])
+                    if (piece.isNotEmpty()) {
+                        content.append(piece)
+                        onDelta(piece)
+                    }
+                    (delta["tool_calls"] as? JsonArray)?.forEachIndexed { pos, el ->
+                        val tc = el as? JsonObject ?: return@forEachIndexed
+                        val idx = (tc["index"] as? JsonPrimitive)?.intOrNull ?: pos
+                        val slot = calls.getOrPut(idx) { Triple(StringBuilder(), StringBuilder(), StringBuilder()) }
+                        (tc["id"] as? JsonPrimitive)?.contentOrNull?.let { if (slot.first.isEmpty()) slot.first.append(it) }
+                        val fn = tc["function"] as? JsonObject
+                        (fn?.get("name") as? JsonPrimitive)?.contentOrNull?.let { if (slot.second.isEmpty()) slot.second.append(it) }
+                        when (val a = fn?.get("arguments")) {
+                            is JsonPrimitive -> a.contentOrNull?.let { slot.third.append(it) }
+                            is JsonObject -> slot.third.append(a.toString())
+                            else -> Unit
+                        }
+                    }
+                }
+                AiUsage.record(tokens)
+                buildJsonObject {
+                    put("role", "assistant")
+                    if (content.isNotEmpty() || calls.isEmpty()) put("content", content.toString()) else put("content", JsonNull)
+                    if (calls.isNotEmpty()) putJsonArray("tool_calls") {
+                        calls.forEach { (idx, c) ->
+                            addJsonObject {
+                                put("id", c.first.toString().ifEmpty { "call_${idx}_${System.nanoTime() % 100000}" })
+                                put("type", "function")
+                                putJsonObject("function") {
+                                    put("name", c.second.toString())
+                                    put("arguments", c.third.toString().ifBlank { "{}" })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            handle?.dispose()
         }
     }
 
@@ -155,9 +300,58 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
         trim()
     }
 
+    private fun role(o: JsonObject) = (o["role"] as? JsonPrimitive)?.contentOrNull
+
+    /**
+     * Buang giliran terakhir (pesan pengguna terakhir dan semua sesudahnya), untuk "Ulangi jawaban".
+     * Hanya bila pesan itu memang diawali [expected] (giliran yang gagal sudah tidak ada di riwayat).
+     */
+    fun rollbackLastTurn(expected: String) {
+        val i = history.indexOfLast { role(it) == "user" }
+        if (i < 0 || !contentText(history[i]["content"]).startsWith(expected)) return
+        while (history.size > i) history.removeAt(history.lastIndex)
+    }
+
+    /** Catat giliran yang dihentikan pengguna supaya konteksnya tetap ada. */
+    fun rememberTurn(user: String, answer: String) {
+        history += buildJsonObject { put("role", "user"); put("content", user) }
+        history += buildJsonObject { put("role", "assistant"); put("content", answer) }
+    }
+
+    /**
+     * Satu panggilan model; bila model utama sibuk/kena batas dan ada model cadangan, coba sekali dengan cadangan.
+     * [onDelta] diisi → teks dialirkan bertahap.
+     */
+    private suspend fun call(
+        cfg: AiConfig,
+        messages: List<JsonObject>,
+        onDelta: ((String) -> Unit)?,
+        onNote: (String) -> Unit,
+    ): JsonObject {
+        suspend fun once(c: AiConfig): JsonObject =
+            if (onDelta == null) client.complete(c, messages, tools.spec)
+            else try {
+                client.stream(c, messages, tools.spec, onDelta)
+            } catch (e: LlmError) {
+                // Sebagian penyedia menolak streaming + alat: ulangi tanpa streaming.
+                if (e.code == 400) client.complete(c, messages, tools.spec).also { m ->
+                    contentText(m["content"]).takeIf { it.isNotEmpty() }?.let(onDelta)
+                } else throw e
+            }
+        return try {
+            once(cfg)
+        } catch (e: LlmError) {
+            val fb = cfg.fallbackModel.trim()
+            if (!e.transient || fb.isEmpty() || fb == cfg.model.trim()) throw e
+            onNote("cadangan")
+            once(cfg.copy(model = fb))
+        }
+    }
+
     /**
      * [images] = JPEG base64 (tanpa prefiks). Gambar hanya dikirim pada giliran ini; setelah selesai,
      * riwayat menyimpan teksnya saja supaya percakapan berikutnya tidak membawa data gambar yang besar.
+     * [onDelta] menerima potongan teks jawaban akhir (streaming); null = tanpa streaming.
      */
     suspend fun ask(
         cfg: AiConfig,
@@ -166,6 +360,7 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
         images: List<String> = emptyList(),
         /** Teks pengganti di riwayat setelah giliran ini (mis. isi dokumen lampiran diganti keterangan singkat). */
         light: String? = null,
+        onDelta: ((String) -> Unit)? = null,
         onTool: (String) -> Unit,
     ): String {
         val mark = history.size
@@ -194,16 +389,16 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
             }
             repeat(6) {
                 val sys = buildJsonObject { put("role", "system"); put("content", system) }
-                val reply = client.complete(cfg, listOf(sys) + history, tools.spec)
+                val reply = call(cfg, listOf(sys) + history, onDelta, onTool)
                 history += reply
                 val calls = reply["tool_calls"] as? JsonArray
                 if (calls.isNullOrEmpty()) {
                     lighten()
-                    trim()
+                    trim(cfg.saver)
                     return contentText(reply["content"]).ifBlank { "Maaf, aku belum punya jawaban." }
                 }
-                for (call in calls) {
-                    val o = call as? JsonObject ?: continue
+                for (c in calls) {
+                    val o = c as? JsonObject ?: continue
                     val fn = o["function"] as? JsonObject
                     val name = (fn?.get("name") as? JsonPrimitive)?.contentOrNull.orEmpty()
                     val args = when (val a = fn?.get("arguments")) {
@@ -212,7 +407,10 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
                         else -> a.toString()
                     }
                     onTool(name)
-                    val result = tools.execute(name, args)
+                    var result = tools.execute(name, args)
+                    // Hemat kuota: hasil alat yang sangat panjang dipotong.
+                    val cap = if (cfg.saver) 8_000 else 16_000
+                    if (result.length > cap) result = result.take(cap) + "…(dipotong)"
                     history += buildJsonObject {
                         put("role", "tool")
                         put("tool_call_id", (o["id"] as? JsonPrimitive)?.contentOrNull.orEmpty())
@@ -221,7 +419,7 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
                 }
             }
             lighten()
-            trim()
+            trim(cfg.saver)
             return "Permintaannya terlalu panjang untuk diselesaikan sekaligus. Coba lebih spesifik."
         } catch (e: Exception) {
             while (history.size > mark) history.removeAt(history.lastIndex)
@@ -229,11 +427,57 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
         }
     }
 
-    /** Pangkas riwayat di batas pesan pengguna supaya pasangan tool-call tidak terpotong. */
-    private fun trim() {
-        while (history.size > 30) {
+    private fun size(): Int = history.sumOf { it.toString().length }
+
+    /**
+     * Ringkas obrolan panjang: bagian lama diganti satu ringkasan singkat supaya konteks tetap ingat
+     * tapi kuota tidak membengkak. Dipotong di batas pesan pengguna supaya pasangan tool-call utuh.
+     * Mengembalikan true bila ada yang diringkas.
+     */
+    suspend fun compact(cfg: AiConfig): Boolean {
+        val limitChars = if (cfg.saver) 14_000 else 36_000
+        val limitMsgs = if (cfg.saver) 16 else 32
+        if (size() < limitChars && history.size < limitMsgs) return false
+        val userIdx = history.indices.filter { role(history[it]) == "user" }
+        val keepTurns = if (cfg.saver) 2 else 4
+        if (userIdx.size <= keepTurns) return false
+        val cut = userIdx[userIdx.size - keepTurns]
+        val old = history.subList(0, cut).toList()
+        val transcript = old.joinToString("\n") { m ->
+            val r = role(m).orEmpty()
+            val c = contentText(m["content"]).take(1500)
+            when (r) {
+                "tool" -> "[hasil alat] ${c.take(400)}"
+                "assistant" -> if (c.isBlank()) "" else "Asisten: $c"
+                else -> "Pengguna: $c"
+            }
+        }.take(24_000)
+        val sum = runCatching {
+            val msg = client.complete(
+                cfg,
+                listOf(buildJsonObject {
+                    put("role", "user")
+                    put("content", "Ringkas percakapan berikut dalam maksimal 150 kata (bahasa Indonesia): fakta penting, keputusan, " +
+                        "data yang sudah dicek, dan permintaan yang belum selesai. Tanpa basa-basi.\n\n$transcript")
+                }),
+                null, maxTokens = 400,
+            )
+            contentText(msg["content"]).trim()
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        val rest = history.subList(cut, history.size).toList()
+        history.clear()
+        history += buildJsonObject { put("role", "user"); put("content", "[Ringkasan percakapan sebelumnya]\n$sum") }
+        history += buildJsonObject { put("role", "assistant"); put("content", "Oke, aku ingat ringkasan itu.") }
+        history += rest
+        return true
+    }
+
+    /** Batas keras: pangkas di batas pesan pengguna supaya pasangan tool-call tidak terpotong. */
+    private fun trim(saver: Boolean = false) {
+        val max = if (saver) 24 else 48
+        while (history.size > max) {
             history.removeAt(0)
-            while (history.isNotEmpty() && (history[0]["role"] as? JsonPrimitive)?.contentOrNull != "user") history.removeAt(0)
+            while (history.isNotEmpty() && role(history[0]) != "user") history.removeAt(0)
         }
     }
 }

@@ -39,7 +39,8 @@ sealed interface Route {
     data object Notes : Route
     data object Notifs : Route
     data object Settings : Route
-    data class Ai(val prompt: String?, val nonce: Long = System.nanoTime()) : Route
+    /** [courseId] terisi = chat khusus matkul itu. */
+    data class Ai(val prompt: String?, val courseId: Int? = null, val nonce: Long = System.nanoTime()) : Route
     data class Editor(val noteId: Long?, val courseId: Int?) : Route
     data class ExamPage(val id: Int) : Route
     data object Alarms : Route
@@ -50,6 +51,8 @@ sealed interface Route {
     data class Glossary(val courseId: Int?) : Route
     data class Prep(val examId: Int) : Route
     data class Recorder(val courseId: Int?) : Route
+    data object AiLog : Route
+    data object Memory : Route
 }
 
 class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
@@ -60,7 +63,7 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun notes() = push(Route.Notes)
     fun notifs() = push(Route.Notifs)
     fun settings() = push(Route.Settings)
-    fun ai(prompt: String?) = push(Route.Ai(prompt))
+    fun ai(prompt: String?, courseId: Int? = null) = push(Route.Ai(prompt, courseId))
     fun editor(noteId: Long?, courseId: Int?) = push(Route.Editor(noteId, courseId))
     fun exam(id: Int) = push(Route.ExamPage(id))
     fun alarms() = push(Route.Alarms)
@@ -71,6 +74,8 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun glossary(courseId: Int?) = push(Route.Glossary(courseId))
     fun prep(examId: Int) = push(Route.Prep(examId))
     fun recorder(courseId: Int?) = push(Route.Recorder(courseId))
+    fun aiLog() = push(Route.AiLog)
+    fun memory() = push(Route.Memory)
     /** Buka tab/tujuan lewat jalur deep link yang sama dengan notifikasi & widget ("tugas", "agenda", "materi", "home"). */
     fun open(target: String) { DeepLinks.target.value = target }
 }
@@ -247,7 +252,7 @@ private fun BoxScope.ShellContent(
         Route.Notes -> NotesScreen(vm, nav)
         Route.Notifs -> NotifScreen(vm, nav)
         Route.Settings -> SettingsScreen(vm, nav, onLogout)
-        is Route.Ai -> key(top) { AiScreen(vm, nav, top.prompt) }
+        is Route.Ai -> key(top) { AiScreen(vm, nav, top.prompt, top.courseId) }
         is Route.Editor -> key(top) { NoteEditorScreen(vm, top.noteId, top.courseId, onClose = nav.pop) }
         is Route.ExamPage -> key(top) { ExamScreen(vm, nav, top.id) }
         Route.Alarms -> AlarmScreen(vm, nav)
@@ -258,5 +263,7 @@ private fun BoxScope.ShellContent(
         is Route.Glossary -> key(top) { GlossaryScreen(vm, nav, top.courseId) }
         is Route.Prep -> key(top) { PrepScreen(vm, nav, top.examId) }
         is Route.Recorder -> key(top) { RecorderScreen(vm, nav, top.courseId) }
+        Route.AiLog -> AiLogScreen(vm, nav)
+        Route.Memory -> MemoryScreen(vm, nav)
     }
 }

@@ -137,6 +137,7 @@ fun LazyListScope.overviewItems(
                 if (terms > 0) "Glosarium · $terms" else "Glosarium", icon = Icons.Rounded.Book,
                 container = Tok.Card, content = Tok.Ink, onClick = { nav.glossary(c.id) },
             )
+            PillButton("Tanya AI", icon = Icons.Rounded.AutoAwesome, container = Tok.Pink, content = Tok.Ink, onClick = { nav.ai(null, c.id) })
             PillButton("Rekam kuliah", icon = Icons.Rounded.Mic, container = Tok.Card, content = Tok.Ink, onClick = { nav.recorder(c.id) })
         }
     }

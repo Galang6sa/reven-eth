@@ -42,12 +42,24 @@ fun SearchScreen(vm: AppViewModel, nav: Nav) {
     val study by Study.state.collectAsStateWithLifecycle()
     var q by rememberSaveable { mutableStateOf("") }
     var chats by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var inside by remember { mutableStateOf<List<MateriHit>>(emptyList()) }
+    var searchingInside by remember { mutableStateOf(false) }
+    val learn by id.sinau.data.Learn.state.collectAsStateWithLifecycle()
     LaunchedEffect(q) {
         delay(250)
         chats = if (q.trim().length >= 2) vm.searchChats(q) else emptyList()
+        // Isi materi lebih berat: tunggu sedikit lebih lama setelah berhenti mengetik.
+        delay(400)
+        if (q.trim().length >= 3) {
+            searchingInside = true
+            inside = vm.searchMateri(q, limit = 20)
+            searchingInside = false
+        } else {
+            inside = emptyList()
+        }
     }
     val k = q.trim()
-    val groups: List<Pair<String, List<Hit>>> = remember(k, d, materi, notes, study, chats) {
+    val groups: List<Pair<String, List<Hit>>> = remember(k, d, materi, notes, study, chats, inside, learn) {
         if (k.length < 2) return@remember emptyList()
         fun has(s: String?) = s?.contains(k, ignoreCase = true) == true
         listOf(
@@ -61,6 +73,16 @@ fun SearchScreen(vm: AppViewModel, nav: Nav) {
                 Hit(m.title, d.byId[m.courseId]?.nama, Icons.Outlined.Book) {
                     m.url?.let { u -> openMaterial(ctx, vm, nav, u, "materi/${m.courseId}", m.title) }
                 }
+            },
+            "Isi materi" to inside.map { h ->
+                Hit(
+                    h.materi.title + (h.page?.let { " · hal. $it" } ?: ""), h.snippet, Icons.Outlined.Book,
+                ) {
+                    h.materi.url?.let { u -> openMaterial(ctx, vm, nav, u, "materi/${h.materi.courseId}", h.materi.title, page = ((h.page ?: 1) - 1).coerceAtLeast(0)) }
+                }
+            },
+            "Glosarium" to learn.terms.filter { has(it.term) || has(it.def) }.take(6).map { t ->
+                Hit(t.term, t.def, Icons.Rounded.School) { nav.glossary(t.courseId) }
             },
             "Catatan" to notes.filter { has(it.title) || has(it.body) }.take(8).map { n ->
                 Hit(n.title.ifBlank { "Catatan" }, snippet(n.body, k), Icons.Outlined.Edit) { nav.editor(n.id, null) }
@@ -86,11 +108,16 @@ fun SearchScreen(vm: AppViewModel, nav: Nav) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop) }
-        item { ScreenTitle("Cari", "Tugas, materi, catatan, to-do, kartu, dan chat") }
+        item { ScreenTitle("Cari", "Tugas, materi (judul & isi), catatan, glosarium, kartu, dan chat") }
         item { SearchField(q, { q = it }, "Ketik minimal 2 huruf…") }
         when {
             k.length < 2 -> item { MascotNote("Cari apa saja: judul tugas, isi catatan, nama dosen, atau obrolan dengan Blek.", Pose.Baca) }
-            groups.isEmpty() -> item { MascotNote("Tidak ketemu \"$k\". Coba kata lain.", Pose.Mikir) }
+            groups.isEmpty() -> item {
+                MascotNote(
+                    if (searchingInside) "Mencari di isi materi…" else "Tidak ketemu \"$k\". Coba kata lain. Isi materi hanya dicari di file yang sudah diunduh.",
+                    Pose.Mikir,
+                )
+            }
             else -> groups.forEachIndexed { gi, (label, hits) ->
                 item(key = "h$label") { SectionTitle(label, hits.size.toString()) }
                 item(key = "l$label") {
