@@ -1,6 +1,9 @@
 package id.sinau
 
 import android.content.Intent
+import id.sinau.ui.SharedIn
+import androidx.core.content.IntentCompat
+import android.net.Uri
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -38,7 +41,22 @@ class MainActivity : ComponentActivity() {
 
     /** Widget, tile, dan notifikasi membuka layar tertentu lewat extra "sinau_open". */
     private fun handle(i: Intent?) {
-        val target = i?.getStringExtra(Launch.EXTRA) ?: return
+        if (i == null) return
+        // Dibagikan dari app lain (mis. WA): teks dan/atau gambar → chat AI.
+        if (i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_SEND_MULTIPLE) {
+            val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: i.getStringExtra(Intent.EXTRA_SUBJECT)
+            val uris = if (i.action == Intent.ACTION_SEND) {
+                listOfNotNull(IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java))
+            } else {
+                IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            }
+            val images = if (i.type?.startsWith("image/") == true || i.type == "*/*") uris else emptyList()
+            SharedIn.payload.value = SharedIn.Payload(text, images)
+            DeepLinks.target.value = "share"
+            i.action = Intent.ACTION_MAIN
+            return
+        }
+        val target = i.getStringExtra(Launch.EXTRA) ?: return
         DeepLinks.target.value = target
         i.removeExtra(Launch.EXTRA)
     }

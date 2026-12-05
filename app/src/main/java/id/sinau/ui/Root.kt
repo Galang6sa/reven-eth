@@ -67,6 +67,13 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun open(target: String) { DeepLinks.target.value = target }
 }
 
+/** Teks/gambar yang dibagikan dari app lain, menunggu dibuka di chat. */
+object SharedIn {
+    class Payload(val text: String?, val uris: List<android.net.Uri>)
+    val payload = MutableStateFlow<Payload?>(null)
+    fun take(): Payload? = payload.value.also { payload.value = null }
+}
+
 /** Tujuan yang diminta dari luar app (widget, tile, notifikasi). Diisi oleh MainActivity. */
 object DeepLinks {
     val target = MutableStateFlow<String?>(null)
@@ -106,6 +113,9 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(Unit) { vm.refreshIfStale() }
+    // Tur perkenalan bersama Blek: sekali setelah login (atau diputar ulang dari Pengaturan).
+    LaunchedEffect(Unit) { Tour.checkFirst(ctx) }
+    if (Tour.visible) TourDialog(onDone = { Tour.finish(ctx) })
     // Selama app terlihat: tiap 2 menit cek notif ETHOL (kuliah pengganti) dan presensi kuliah yang berjalan.
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -135,6 +145,11 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
             l == "agenda" -> { stack.clear(); tab = Tab.Agenda }
             l == "materi" -> { stack.clear(); tab = Tab.Materi }
             l == "belajar" -> nav.study()
+            l == "share" -> {
+                stack.clear()
+                SharedIn.take()?.let { p -> vm.fromShare(p.text, p.uris) }
+                nav.ai(null)
+            }
             l == "cari" -> nav.search()
             // Dari tombol "Presensi sekarang" di notifikasi: presensi_now:<courseId>:<key>
             l.startsWith("presensi_now:") -> {

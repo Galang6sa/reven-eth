@@ -98,5 +98,12 @@ object Study {
         )
     }
 
+    fun exportJson(): String = json.encodeToString(StudyState.serializer(), _state.value)
+
+    fun importJson(s: String) {
+        val o = runCatching { json.decodeFromString(StudyState.serializer(), s) }.getOrNull() ?: return
+        update { cur -> cur.copy(decks = cur.decks + o.decks.filter { d -> cur.decks.none { it.id == d.id } }) }
+    }
+
     fun dueCount(d: Deck, now: Long = System.currentTimeMillis()) = d.cards.count { it.due <= now }
 }

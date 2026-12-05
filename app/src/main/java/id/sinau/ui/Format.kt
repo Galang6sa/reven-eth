@@ -87,7 +87,9 @@ fun classesOn(
     changes: List<ScheduleChange> = Planner.state.value.changes,
 ): List<ClassItem> {
     val ds = date.toString()
-    val base = slots.filter { it.day == date.dayOfWeek.value }.mapNotNull { s ->
+    // Libur nasional (dan cuti bersama bila diaktifkan): jadwal tetap ditiadakan, kuliah pengganti tetap ada.
+    val holiday = id.sinau.data.Holidays.off(date) != null
+    val base = if (holiday) emptyList() else slots.filter { it.day == date.dayOfWeek.value }.mapNotNull { s ->
         val c = byId[s.courseId] ?: return@mapNotNull null
         val st = parseClock(s.start) ?: return@mapNotNull null
         val en = parseClock(s.end) ?: st.plusMinutes(100)

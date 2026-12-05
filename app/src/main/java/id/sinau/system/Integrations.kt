@@ -44,8 +44,10 @@ object Launch {
 }
 
 /** Snapshot data langsung dari database (untuk worker, widget, kalender). */
-suspend fun Repository.snapshot(): AppData =
-    AppData(courses.first(), slots.first(), tasks.first(), exams.first(), sessions.first())
+suspend fun Repository.snapshot(): AppData {
+    val p = id.sinau.data.Planner.state.value
+    return AppData(courses.first(), slots.first(), tasks.first(), exams.first(), sessions.first(), p.changes, p.todos, p.autoDone)
+}
 
 // ---------------- Widget ----------------
 

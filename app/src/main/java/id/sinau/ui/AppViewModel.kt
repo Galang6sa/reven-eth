@@ -168,11 +168,17 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         viewModelScope.launch {
             while (true) { delay(60_000); now.value = ZonedDateTime.now(WIB) }
         }
+        viewModelScope.launch { data.collect { BlekTalk.data = it } }
     }
 
     /** Snapshot langsung dari database (tidak menunggu flow UI), dipakai kalender & widget. */
-    suspend fun snapshot(): AppData =
-        AppData(repo.courses.first(), repo.slots.first(), repo.tasks.first(), repo.exams.first(), repo.sessions.first())
+    suspend fun snapshot(): AppData {
+        val p = Planner.state.value
+        return AppData(
+            repo.courses.first(), repo.slots.first(), repo.tasks.first(), repo.exams.first(), repo.sessions.first(),
+            p.changes, p.todos, p.autoDone,
+        )
+    }
 
     fun refreshIfStale() {
         viewModelScope.launch {
@@ -513,6 +519,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                     val p = Alarms.plan(appCtx, snap)
                     Alarms.apply(appCtx, p)
                     runCatching { QuietMode.reschedule(appCtx, snap) }
+                    runCatching { id.sinau.system.Routine.reschedule(appCtx, snap) }
                     runCatching { NextWidget.refresh(appCtx) }
                     p
                 }
@@ -576,12 +583,14 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
 
     // ---------- Asisten AI + riwayat ----------
 
-    fun sendAi(text: String) {
+    /** [display] = teks yang tampil di gelembung (bila beda dari instruksi lengkap yang dikirim ke AI). */
+    fun sendAi(text: String, display: String? = null) {
         val q = text.trim()
         val imgs = attachments.value
         val refs = mentions.value
         if ((q.isEmpty() && imgs.isEmpty()) || aiStatus.value != null) return
-        val shown = q.ifEmpty { "Lihat gambar ini." }
+        val modelText = q.ifEmpty { "Lihat gambar ini." }
+        val shown = display?.trim()?.ifEmpty { null } ?: modelText
         val cfg = aiConfig.value
         if (!cfg.ready) {
             chat.update {
@@ -606,7 +615,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                 synchronized(turnActions) { turnActions.clear() }
                 synchronized(turnSources) { turnSources.clear() }
                 val prompt = buildString {
-                    append(shown)
+                    append(modelText)
                     if (refs.isNotEmpty()) {
                         append("\n\n(Yang disebut pengguna: ")
                         append(refs.joinToString("; ") { r -> "${r.kind} id ${r.ref} \"${r.label}\"" })
@@ -698,6 +707,35 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                 "Ini foto papan tulis/slide kuliah" + (c?.let { " ${it.nama} (matkul_id ${it.id})" } ?: "") +
                     ". Salin isinya jadi catatan yang rapi: poin-poin, rumus/kode ditulis jelas, tandai bagian yang tidak terbaca. " +
                     "Lalu panggil simpan_catatan dengan judul yang sesuai.",
+                display = "📷 Foto papan tulis" + (c?.let { " · ${it.nama}" } ?: ""),
+            )
+        }
+    }
+
+    /** Teks/gambar yang dibagikan dari app lain (mis. pengumuman grup WA) → chat baru, AI mengusulkan jadwal/to-do. */
+    fun fromShare(text: String?, uris: List<Uri>) {
+        viewModelScope.launch {
+            val paths = withContext(Dispatchers.IO) {
+                uris.take(3).mapNotNull { u -> runCatching { ImageAttach.save(appCtx, u) }.getOrNull() }
+            }
+            val body = text?.trim().orEmpty().take(6000)
+            if (body.isEmpty() && paths.isEmpty()) {
+                message.value = "Tidak ada teks atau gambar yang bisa dibaca."
+                return@launch
+            }
+            newChat()
+            mentions.value = emptyList()
+            attachments.value = paths
+            sendAi(
+                buildString {
+                    append("Ini pesan/pengumuman yang aku bagikan dari aplikasi lain (biasanya grup WA kelas)")
+                    if (paths.isNotEmpty()) append(", lihat juga gambarnya")
+                    append(". Pahami isinya. Perubahan jadwal kuliah → usulkan ubah_jadwal (cek jadwal dulu). ")
+                    append("Tugas/kuis/pengumpulan/barang yang harus dibawa → usulkan tambah_todo dengan tenggat. ")
+                    append("Ujian → sebutkan. Kalau tidak ada yang perlu dicatat, cukup ringkas.")
+                    if (body.isNotEmpty()) append("\n\n---\n").append(body)
+                },
+                display = if (body.isNotEmpty()) "📩 $body" else "📩 Gambar dibagikan",
             )
         }
     }
@@ -897,6 +935,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         refreshAlarms()
         viewModelScope.launch {
             runCatching { SinauWidget.refresh(appCtx) }
+            runCatching { id.sinau.system.TodoWidget.refresh(appCtx) }
             if (CalendarSync.isEnabled(appCtx)) runCatching { CalendarSync.sync(appCtx, data.value) }
         }
     }
@@ -1024,7 +1063,7 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
     fun exportBackup(uri: Uri) {
         viewModelScope.launch {
             message.value = runCatching {
-                val text = Backup.export(repo.noteList(), chatDao)
+                val text = Backup.export(repo.noteList(), chatDao, backupExtras())
                 withContext(Dispatchers.IO) {
                     (appCtx.contentResolver.openOutputStream(uri) ?: error("Tidak bisa menulis file")).use {
                         it.write(text.toByteArray())
@@ -1042,9 +1081,23 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
                     (appCtx.contentResolver.openInputStream(uri) ?: error("Tidak bisa membaca file")).use { it.readBytes().decodeToString() }
                 }
                 val (n, t) = Backup.import(text, { repo.saveNote(it) }, chatDao)
+                restoreExtras(Backup.extras(text))
                 "Dipulihkan: $n catatan, $t percakapan."
             }.getOrElse { "Gagal memulihkan: ${it.message}" }
         }
+    }
+
+    private fun backupExtras(): Map<String, String> = mapOf(
+        "planner" to Planner.exportJson(),
+        "study" to Study.exportJson(),
+        "infoDosen" to id.sinau.data.CourseInfo.exportJson(appCtx),
+    )
+
+    private fun restoreExtras(x: Map<String, String>) {
+        x["planner"]?.let { Planner.importJson(it) }
+        x["study"]?.let { Study.importJson(it) }
+        x["infoDosen"]?.let { id.sinau.data.CourseInfo.importJson(appCtx, it) }
+        if (x.isNotEmpty()) refreshAlarms()
     }
 
     // ---------- Diagnostik ----------

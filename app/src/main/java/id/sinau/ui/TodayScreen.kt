@@ -205,6 +205,25 @@ fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
             }
             item { Skeleton(height = 150.dp) }
         }
+        // Libur nasional hari ini.
+        id.sinau.data.Holidays.name(now.toLocalDate())?.let { h ->
+            item {
+                FlatCard(color = Tok.GreenSoft) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Hari ini $h", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (id.sinau.data.Holidays.off(now.toLocalDate()) != null) "Kuliah, alarm, dan mode senyap hari ini dilewati."
+                                else "Cuti bersama: jadwal kuliah tetap ditampilkan.",
+                                style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                            )
+                        }
+                        Blek(Pose.Tidur, 72.dp)
+                    }
+                }
+            }
+        }
+        item { BringCard(remember(d, now.toLocalDate()) { id.sinau.system.Routine.bring(d, now.toLocalDate()) }) }
         val cur = s.current
         if (cur != null) item { Appear(0) { PresensiCard(vm, cur, presensi?.takeIf { it.courseId == cur.course.id }, now) } }
         pengganti.forEach { p ->

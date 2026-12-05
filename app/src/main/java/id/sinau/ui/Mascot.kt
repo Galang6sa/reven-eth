@@ -12,6 +12,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,12 +29,21 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import id.sinau.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -149,6 +163,7 @@ fun Blek(
     on: Color? = null,
     tint: BlekColor? = null,
     animate: Boolean = true,
+    tappable: Boolean = true,
 ) {
     val chosen = tint ?: BlekStyle.color
     val bg = on ?: LocalCardColor.current
@@ -164,26 +179,63 @@ fun Blek(
     // Hanya bergerak saat layar baru dibuka (bukan setiap kali muncul lagi karena di-scroll).
     val moving = animate && rememberEntrance()
     val cycles = cyclesOf(pose)
+    // Ketuk Blek (yang cukup besar): gerakannya diputar sekali lagi + gelembung kalimat singkat.
+    val canTap = tappable && size >= 56.dp
+    var taps by remember { mutableIntStateOf(0) }
+    var talk by remember { mutableStateOf<String?>(null) }
+    val poke = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val source = remember { MutableInteractionSource() }
+    LaunchedEffect(taps) {
+        if (taps > 0) {
+            delay(2800)
+            talk = null
+        }
+    }
 
     // Gerak pose diputar beberapa kali saat Blek muncul/berganti pose, lalu diam (tidak berulang terus,
     // supaya HP tidak terus menggambar ulang). Kedip sekali di tengah gerakan.
     val run = remember(pose) { Animatable(if (moving) 0f else cycles) }
-    LaunchedEffect(pose, moving) {
-        if (moving) run.animateTo(cycles, tween((periodOf(pose) * cycles).toInt(), easing = LinearEasing))
-        else run.snapTo(cycles)
+    val tapFrom = (cycles - 1f).coerceAtLeast(0f)
+    LaunchedEffect(pose, moving, taps) {
+        when {
+            taps > 0 -> {
+                run.snapTo(tapFrom)
+                run.animateTo(cycles, tween(((cycles - tapFrom) * periodOf(pose)).toInt(), easing = LinearEasing))
+            }
+            moving -> run.animateTo(cycles, tween((periodOf(pose) * cycles).toInt(), easing = LinearEasing))
+            else -> run.snapTo(cycles)
+        }
     }
     val enter = remember(pose) { Animatable(if (moving) 0.86f else 1f) }
     LaunchedEffect(pose, moving) { if (moving) enter.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 320f)) }
     // derivedStateOf: Blek hanya digambar ulang saat kedip mulai/selesai, bukan tiap frame.
-    val blink by remember(pose, moving) { derivedStateOf { moving && pose.eyes != null && run.value in 0.45f..0.52f } }
+    val blink by remember(pose, moving, taps) {
+        derivedStateOf {
+            val r = if (taps > 0) run.value - tapFrom else run.value
+            (moving || taps > 0) && pose.eyes != null && r in 0.45f..0.52f
+        }
+    }
+    val tapMod = if (!canTap) Modifier else Modifier.clickable(
+        interactionSource = source, indication = null, onClickLabel = "Ketuk Blek",
+    ) {
+        taps++
+        talk = BlekTalk.line(pose, taps)
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            poke.snapTo(0.9f)
+            poke.animateTo(1f, spring(dampingRatio = 0.4f, stiffness = 420f))
+        }
+    }
 
     Box(
-        modifier.size(size).graphicsLayer {
+        modifier.size(size).then(tapMod).graphicsLayer {
             val r = run.value
             val active = r < cycles
             val p = if (active) r - r.toInt() else 0f
             val w = this.size.width
-            val s = enter.value
+            val s = enter.value * poke.value
             var dx = 0f
             var dy = 0f
             var rot = 0f
@@ -215,11 +267,22 @@ fun Blek(
             rotationZ = rot
             scaleX = sx * s
             scaleY = sy * s
-            alpha = ((s - 0.86f) / 0.14f).coerceIn(0f, 1f) * 0.6f + 0.4f
+            alpha = ((enter.value - 0.86f) / 0.14f).coerceIn(0f, 1f) * 0.6f + 0.4f
             transformOrigin = TransformOrigin(0.5f, 0.88f)
         },
     ) {
         Image(painterResource(pose.res(body)), contentDescription = null, modifier = Modifier.fillMaxSize())
+        talk?.let { t ->
+            Popup(popupPositionProvider = AboveAnchor, onDismissRequest = { talk = null }) {
+                Text(
+                    t, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink,
+                    modifier = Modifier.widthIn(max = 240.dp)
+                        .background(Tok.Card, RoundedCornerShape(16.dp))
+                        .border(1.dp, Tok.Line, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
         val eyes = pose.eyes
         if (blink && eyes != null) {
             val face = if (body == BlekColor.Hitam) BlekPaper else BlekInk
@@ -231,6 +294,19 @@ fun Blek(
                 }
             }
         }
+    }
+}
+
+/** Gelembung kalimat di atas Blek (atau di bawahnya bila tak cukup ruang), tetap di dalam layar. */
+private object AboveAnchor : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
+    ): IntOffset {
+        val gap = 16
+        val maxX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
+        val x = (anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2).coerceIn(0, maxX)
+        val above = anchorBounds.top - popupContentSize.height - gap
+        return IntOffset(x, if (above >= 0) above else anchorBounds.bottom + gap)
     }
 }
 

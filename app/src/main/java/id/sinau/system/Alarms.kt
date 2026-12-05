@@ -289,8 +289,10 @@ object Alarms {
         val d = ctx.container.repo.snapshot()
         apply(ctx, plan(ctx, d))
         runCatching { QuietMode.reschedule(ctx, d) }
+        runCatching { Routine.reschedule(ctx, d) }
         runCatching { Weekly.schedule(ctx) }
         runCatching { NextWidget.refresh(ctx) }
+        runCatching { TodoWidget.refresh(ctx) }
     }
 
     fun rescheduleAsync(ctx: Context) {

@@ -38,6 +38,7 @@ fun LazyListScope.overviewItems(
     files: List<Materi>,
     notes: List<Note>,
     onTab: (CourseTab) -> Unit,
+    dosenEmail: String? = null,
 ) {
     val att = attendanceOf(sessions)
     val al = allowanceOf(att)
@@ -90,6 +91,8 @@ fun LazyListScope.overviewItems(
             }
         }
     }
+
+    item(key = "ov-dosen") { Appear(2) { DosenCard(c, dosenEmail) } }
 
     if (pending.isNotEmpty()) {
         item(key = "ov-task-t") {

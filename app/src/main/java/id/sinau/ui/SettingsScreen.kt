@@ -187,7 +187,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
             FlatCard {
                 Text("Widget layar utama", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Tekan lama layar utama → Widget → Sinau. Isinya kuliah berikutnya, status presensi, dan deadline terdekat.",
+                    "Tekan lama layar utama → Widget → Sinau. Ada widget kuliah berikutnya (presensi & deadline terdekat) dan widget To-do yang bisa dicentang langsung.",
                     style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -216,6 +216,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
             }
         }
 
+        item { AppIconCard() }
         item {
             val auto by vm.autoNote.collectAsStateWithLifecycle()
             FlatCard {
@@ -267,7 +268,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                                 .padding(vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Blek(if (sel) Pose.Senang else Pose.Normal, 56.dp, on = Tok.Card, tint = c, animate = sel)
+                            Blek(if (sel) Pose.Senang else Pose.Normal, 56.dp, on = Tok.Card, tint = c, animate = sel, tappable = false)
                             Text(
                                 if (c == BlekColor.Hitam && Tok.dark) "Hitam/terang" else c.label,
                                 style = MaterialTheme.typography.labelLarge,
@@ -292,14 +293,18 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
             }
         }
 
+        item { SectionTitle("Rutinitas & libur") }
+        item { RoutineCard(vm) }
+        item { HolidayCard(vm) }
+
         item { SectionTitle("Cadangan") }
         item {
             FlatCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Catatan & riwayat chat AI", style = MaterialTheme.typography.titleMedium)
+                        Text("Catatan, chat AI, to-do & kartu belajar", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Simpan ke satu file JSON (mis. ke Drive), lalu pulihkan di HP baru. Data ETHOL tidak perlu dicadangkan.",
+                            "Simpan ke satu file JSON (mis. ke Drive), lalu pulihkan di HP baru. Info dosen & perubahan jadwal ikut tersimpan. Data ETHOL tidak perlu dicadangkan.",
                             style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                         )
                     }
@@ -318,6 +323,8 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                 }
             }
         }
+
+        item { AutoBackupCard() }
 
         item { SectionTitle("Status sinkron") }
         item {
@@ -342,6 +349,9 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
             }
         }
 
+        item { SectionTitle("Bantuan") }
+        item { TourCard() }
+
         item { SectionTitle("Akun") }
         item {
             FlatCard {
@@ -353,7 +363,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
         }
         item {
             Text(
-                "Sinau v1.0 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
+                "Sinau v1.1 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
                 color = Tok.Ink3, modifier = Modifier.padding(start = 4.dp),
             )
         }

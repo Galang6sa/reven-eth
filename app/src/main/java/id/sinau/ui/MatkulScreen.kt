@@ -168,6 +168,7 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
             CourseTab.Ringkasan -> overviewItems(
                 vm, nav, c, d, now, next, sessions, pending, files, courseNotes,
                 onTab = { tab = it },
+                dosenEmail = contact.first,
             )
             CourseTab.Materi ->
                 if (files.isEmpty()) {

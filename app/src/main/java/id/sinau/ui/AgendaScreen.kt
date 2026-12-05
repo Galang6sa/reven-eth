@@ -13,6 +13,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.MaterialTheme
@@ -90,13 +92,31 @@ fun AgendaScreen(vm: AppViewModel, nav: Nav) {
     var selected by remember { mutableStateOf(today) }
     var month by remember { mutableStateOf(YearMonth.from(today)) }
     val entries = remember(d, selected) { entriesOn(selected, d) }
+    var exporting by remember { mutableStateOf(false) }
+    if (exporting) ExportDialog(d, selected) { exporting = false }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item { ScreenTitle("Agenda", "${dayName(selected)}, ${dateLabel(selected)}") }
+        item {
+            ScreenTitle("Agenda", "${dayName(selected)}, ${dateLabel(selected)}") {
+                CircleIconButton(Icons.Rounded.Share, "Ekspor jadwal", { exporting = true })
+            }
+        }
+        id.sinau.data.Holidays.name(selected)?.let { h ->
+            item {
+                FlatCard(color = Tok.GreenSoft) {
+                    Text(h, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (id.sinau.data.Holidays.off(selected) != null) "Libur: kuliah, alarm, dan mode senyap hari ini dilewati."
+                        else "Cuti bersama: jadwal kuliah tetap ditampilkan (bisa diubah di Pengaturan).",
+                        style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                    )
+                }
+            }
+        }
         // Perubahan jadwal 14 hari ke depan (dari pengumuman dosen / AI) + cara menambahkannya.
         item {
             val upcoming = d.changes.filter { ch ->
@@ -272,4 +292,44 @@ private fun ScheduleChangesCard(
             }
         }
     }
+}
+
+
+@Composable
+private fun ExportDialog(d: AppData, day: LocalDate, onDismiss: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val monday = day.minusDays((day.dayOfWeek.value - 1).toLong())
+    var busy by remember { mutableStateOf(false) }
+    fun run(lock: Boolean, then: suspend (android.graphics.Bitmap) -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ScheduleExport.render(ctx, d, monday, lock) }
+            runCatching { then(bmp) }
+            busy = false
+            onDismiss()
+        }
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Tok.Paper,
+        title = { Text("Ekspor jadwal", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Minggu ${dateLabel(monday)} – ${dateLabel(monday.plusDays(6))}", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
+                PillButton("Gambar (PNG)", onClick = { run(false) { ScheduleExport.sharePng(ctx, it) } }, modifier = Modifier.fillMaxWidth(), primary = true)
+                PillButton("PDF untuk dicetak", onClick = { run(false) { ScheduleExport.sharePdf(ctx, it) } }, modifier = Modifier.fillMaxWidth(),
+                    container = Tok.Surface, content = Tok.Ink)
+                PillButton("Jadikan wallpaper layar kunci", modifier = Modifier.fillMaxWidth(), container = Tok.Surface, content = Tok.Ink, onClick = {
+                    run(true) { bmp ->
+                        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ScheduleExport.setLockWallpaper(ctx, bmp) }
+                        android.widget.Toast.makeText(ctx, if (ok) "Wallpaper layar kunci dipasang." else "Gagal memasang wallpaper.", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                })
+                if (busy) Text("Menyiapkan gambar…", style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Tutup", color = Tok.Ink) } },
+    )
 }

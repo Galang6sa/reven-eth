@@ -19,9 +19,16 @@ import kotlinx.serialization.json.putJsonArray
  * Data ETHOL tidak ikut: itu bisa ditarik ulang kapan saja.
  */
 object Backup {
+    /** Data "ekstra" dari file cadangan (kunci → JSON mentah), untuk dipulihkan pemanggil. */
+    fun extras(text: String): Map<String, String> = runCatching {
+        val o = Json.parseToJsonElement(text).jsonObject["ekstra"] as? JsonObject ?: return@runCatching emptyMap<String, String>()
+        o.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+    }.getOrDefault(emptyMap())
+
     private const val VERSION = 1
 
-    suspend fun export(notes: List<Note>, chat: ChatDao): String {
+    /** [extra]: data lain (to-do & jadwal, kartu belajar, info dosen) sebagai JSON mentah per kunci. */
+    suspend fun export(notes: List<Note>, chat: ChatDao, extra: Map<String, String> = emptyMap()): String {
         val threads = chat.threadList()
         // Ambil dulu di luar lambda JSON: lambda buildJsonObject bukan coroutine, tidak boleh memanggil fungsi suspend.
         val messages = threads.associate { it.id to chat.messages(it.id) }
@@ -63,7 +70,8 @@ object Backup {
                 }
             }
         }
-        return root.toString()
+        if (extra.isEmpty()) return root.toString()
+        return JsonObject(root + ("ekstra" to buildJsonObject { extra.forEach { (k, v) -> put(k, v) } })).toString()
     }
 
     /** Mengembalikan (jumlah catatan, jumlah percakapan) yang dipulihkan. Data lama tidak ditimpa, hanya ditambah. */

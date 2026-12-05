@@ -102,6 +102,20 @@ object Planner {
         s.copy(todos = s.todos.filterNot { it.done && (it.doneAt ?: 0L) < cut })
     }
 
+    fun exportJson(): String = json.encodeToString(PlannerState.serializer(), _state.value)
+
+    /** Gabungkan isi cadangan: to-do & perubahan yang belum ada ditambahkan, tidak menimpa. */
+    fun importJson(s: String) {
+        val o = runCatching { json.decodeFromString(PlannerState.serializer(), s) }.getOrNull() ?: return
+        update { cur ->
+            cur.copy(
+                todos = cur.todos + o.todos.filter { t -> cur.todos.none { it.id == t.id } },
+                changes = cur.changes + o.changes.filter { c -> cur.changes.none { it.id == c.id } },
+                autoDone = cur.autoDone + o.autoDone,
+            )
+        }
+    }
+
     // ---- perubahan jadwal ----
     fun addChange(c: ScheduleChange) = update { s -> s.copy(changes = s.changes + c) }
     fun deleteChange(id: String) = update { s -> s.copy(changes = s.changes.filterNot { it.id == id }) }
