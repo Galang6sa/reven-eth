@@ -36,12 +36,20 @@ fun parseMateri(json: Json, body: String, courseId: Int): List<Materi> {
         else -> emptyList()
     }
     val out = mutableListOf<Materi>()
+    val seenUrls = HashSet<String>()
     arr.forEachIndexed { i, el ->
         val o = el as? JsonObject ?: return@forEachIndexed
         val id = o.text("id", "nomor", "id_materi", "idMateri") ?: "i$i"
         val title = (o.text("judul", "nama", "title", "nama_materi", "materi", "keterangan") ?: "Materi ${i + 1}").trim()
-        val date = o.text("created_at", "createdAt", "tanggal", "waktu", "tanggal_upload", "updated_at")?.let(::parseAnyDate)
-        val files = mutableListOf<String>().also { collectFiles(o, it) }.distinct()
+        // ETHOL memakai kunci "created" (ISO); kunci lain disimpan untuk jaga-jaga.
+        val date = o.text("created", "created_at", "createdAt", "tanggal", "waktu", "tanggal_upload", "updated_at")?.let(::parseAnyDate)
+        // File yang sama sering diunggah ulang untuk beberapa kelas; web ETHOL menampilkannya sekali.
+        val found = mutableListOf<String>().also { collectFiles(o, it) }
+        // tipe 2 = tautan (YouTube, Drive, dll.) yang tidak selalu berakhiran nama file.
+        if (o.text("tipe") == "2") o.text("path")?.let { found += it }
+        val all = found.distinct()
+        val files = all.filter { seenUrls.add(etholFileUrl(it)) }
+        if (all.isNotEmpty() && files.isEmpty()) return@forEachIndexed
         if (files.isEmpty()) {
             out += Materi(courseId, id, title, null, date, out.size)
         } else {

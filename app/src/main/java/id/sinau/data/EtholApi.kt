@@ -9,16 +9,21 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.Cache
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -94,10 +99,67 @@ class HttpError(val code: Int) : Exception("HTTP $code")
     val createdAt: String = "",
 )
 @Serializable data class BacaNotifReq(val idNotifikasi: String)
+@Serializable data class BacaSemuaReq(val filterNotif: String)
 
-/** Ubah path dari API (relatif, berspasi, atau URL penuh) jadi URL yang valid. */
+/** Kontrak kuliah/RPS. Kalau `ada` dan belum disetujui, web ETHOL menolak presensi. */
+@Serializable data class KontrakDto(
+    val ada: Boolean = false,
+    val nomor: Int? = null,
+    val isi: String? = null,
+    val urlRps: String? = null,
+    val namaFile: String? = null,
+    val sudahSetuju: Boolean = false,
+)
+@Serializable data class KontrakSetujuReq(val kuliah: Int, @SerialName("jenis_schema") val jenisSchema: Int)
+
+/** Body persis seperti yang dikirim web ETHOL saat tombol Presensi ditekan. */
+@Serializable data class PresensiReq(
+    val kuliah: Int,
+    @SerialName("jenis_schema") val jenisSchema: Int,
+    val mahasiswa: Int,
+    val key: String,
+    @SerialName("kuliah_asal") val kuliahAsal: Int?,
+)
+
+/** ETHOL kadang membalas `sukses/pesan`, kadang `success/message`. */
+@Serializable data class HasilDto(
+    val sukses: Boolean? = null,
+    val success: Boolean? = null,
+    val pesan: String? = null,
+    val message: String? = null,
+) {
+    val ok: Boolean get() = sukses ?: success ?: true
+    val text: String? get() = pesan ?: message
+}
+
+@Serializable data class NomorReq(val nomor: Int)
+@Serializable data class CekSoalDto(val urlSoal: String? = null, val pesan: String? = null)
+
+/** Jawaban ujian yang sudah diunggah (maks. 2 kali upload). */
+@Serializable data class JawabanUjianDto(
+    @SerialName("jumlah_upload") val jumlahUpload: Int = 0,
+    @SerialName("tgl_upload") val tglUpload: String? = null,
+    @SerialName("tgl_upload_indonesia") val tglUploadIndonesia: String? = null,
+    val terlambat: Int = 0,
+    val nilai: JsonElement? = null,
+    @SerialName("tgl_dinilai_indonesia") val tglDinilaiIndonesia: String? = null,
+    val keterangan: String? = null,
+    @SerialName("url_jawaban") val urlJawaban: String? = null,
+) {
+    val nilaiText: String? get() = (nilai as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+}
+
+private val spaceBeforeExt = Regex(""" +(\.[A-Za-z0-9]+)$""")
+
+/**
+ * Ubah path dari API (relatif, berspasi, atau URL penuh) jadi URL yang valid.
+ * Web ETHOL membuang spasi sebelum ekstensi ("nama .pdf" → "nama.pdf"); tanpa ini sebagian unduhan 404.
+ */
 fun etholFileUrl(path: String): String {
-    val p = path.trim()
+    val raw = path.trim()
+    val q = raw.indexOf('?')
+    val p = if (q >= 0) raw.substring(0, q).replace(spaceBeforeExt, "$1") + raw.substring(q)
+    else raw.replace(spaceBeforeExt, "$1")
     if (p.startsWith("http://") || p.startsWith("https://")) return p.replace(" ", "%20")
     val clean = p.trimStart('/')
     val b = "https://ethol.pens.ac.id/".toHttpUrl().newBuilder()
@@ -116,6 +178,7 @@ class EtholApi(context: Context, cookies: CookieStore) {
         .cookieJar(cookies)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             chain.proceed(
                 chain.request().newBuilder()
@@ -144,11 +207,12 @@ class EtholApi(context: Context, cookies: CookieStore) {
         }
     }
 
+    /** Hanya 401 yang berarti token habis (sama seperti web ETHOL). 403 = ditolak, bukan sesi habis. */
     private fun call(req: Request): String {
         for (attempt in 0..1) {
             client.newCall(req).execute().use { r ->
                 when {
-                    r.code == 401 || r.code == 403 -> if (attempt == 1 || !refresh()) throw AuthExpired()
+                    r.code == 401 -> if (attempt == 1 || !refresh()) throw AuthExpired()
                     !r.isSuccessful -> throw HttpError(r.code)
                     else -> return r.body?.string().orEmpty()
                 }
@@ -171,7 +235,7 @@ class EtholApi(context: Context, cookies: CookieStore) {
     private suspend inline fun <reified B, reified T> post(path: String, body: B): T =
         withContext(Dispatchers.IO) {
             val rb = json.encodeToString(body).toRequestBody(jsonType)
-            json.decodeFromString<T>(call(Request.Builder().url("$base$path").post(rb).build()))
+            json.decodeFromString<T>(call(Request.Builder().url("$base$path").post(rb).build()).ifBlank { "{}" })
         }
 
     private suspend inline fun <reified B> put(path: String, body: B) {
@@ -203,8 +267,42 @@ class EtholApi(context: Context, cookies: CookieStore) {
     suspend fun belumBaca(): JumlahDto = get("/notifikasi/mahasiswa-belum-baca")
     suspend fun notifikasi(): List<NotifDto> = get("/notifikasi/mahasiswa", "filterNotif" to "SEMUA")
     suspend fun bacaNotif(id: String) = put("/notifikasi/mahasiswa-baca-notif", BacaNotifReq(id))
+    suspend fun bacaSemuaNotif() = put("/notifikasi/mahasiswa-baca-semua", BacaSemuaReq("SEMUA"))
     suspend fun materiRaw(matakuliah: Int, schema: Int): String =
         raw("/materi", "matakuliah" to matakuliah, "jenis_schema" to schema)
+
+    // ---- Presensi & kontrak ----
+    suspend fun kontrak(kuliah: Int, schema: Int, mahasiswa: Int): KontrakDto =
+        get("/kontrak", "kuliah" to kuliah, "jenis_schema" to schema, "mahasiswa" to mahasiswa)
+    suspend fun setujuKontrak(kuliah: Int, schema: Int): HasilDto =
+        post("/kontrak/setuju", KontrakSetujuReq(kuliah, schema))
+    suspend fun presensi(req: PresensiReq): HasilDto = post("/presensi/mahasiswa", req)
+
+    // ---- Ujian ----
+    suspend fun cekSoal(nomorUjian: Int): CekSoalDto = post("/ujian/cek-soal", NomorReq(nomorUjian))
+    suspend fun jawabanUjian(nomorUjian: Int): List<JawabanUjianDto> = withContext(Dispatchers.IO) {
+        val body = raw("/ujian/jawaban", "nomor" to nomorUjian).ifBlank { "[]" }
+        val items = when (val el = json.parseToJsonElement(body)) {
+            is JsonArray -> el.toList()
+            is JsonObject -> (el["data"] as? JsonArray)?.toList() ?: listOf(el)
+            else -> emptyList()
+        }
+        items.mapNotNull { runCatching { json.decodeFromJsonElement(JawabanUjianDto.serializer(), it) }.getOrNull() }
+    }
+
+    /** Upload jawaban ujian: multipart `ujian`, `mahasiswa`, `file` (sama seperti web). */
+    suspend fun submitJawabanUjian(nomorUjian: Int, mahasiswa: Int, file: File, fileName: String): HasilDto =
+        withContext(Dispatchers.IO) {
+            val mime = android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("ujian", nomorUjian.toString())
+                .addFormDataPart("mahasiswa", mahasiswa.toString())
+                .addFormDataPart("file", fileName, file.asRequestBody(mime.toMediaTypeOrNull()))
+                .build()
+            val text = call(Request.Builder().url("$base/ujian/submit").post(body).build())
+            runCatching { json.decodeFromString<HasilDto>(text.ifBlank { "{}" }) }.getOrDefault(HasilDto())
+        }
 
     /** Respons aktif-kuliah bisa [] atau objek; dibaca longgar. */
     suspend fun aktifKuliah(kuliah: Int, schema: Int): List<SesiDto> = withContext(Dispatchers.IO) {
@@ -219,19 +317,28 @@ class EtholApi(context: Context, cookies: CookieStore) {
 
     /** Unduh file (materi/lampiran) ke dest, lewat file .part supaya tidak ada file setengah jadi. */
     suspend fun download(url: String, dest: File): Unit = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).build()
+        fetchTo(Request.Builder().url(url).build(), dest)
+    }
+
+    /** PPT/DOC lama dikonversi server ETHOL ke PDF (dipakai web untuk pratinjau). */
+    suspend fun officePreview(fileUrl: String, dest: File): Unit = withContext(Dispatchers.IO) {
+        fetchTo(Request.Builder().url(url("/office-preview", arrayOf("url" to fileUrl))).build(), dest)
+    }
+
+    private fun fetchTo(req: Request, dest: File) {
         for (attempt in 0..1) {
             bare.newCall(req).execute().use { r ->
                 when {
-                    r.code == 401 || r.code == 403 -> if (attempt == 1 || !refresh()) throw AuthExpired()
+                    r.code == 401 -> if (attempt == 1 || !refresh()) throw AuthExpired()
                     !r.isSuccessful -> throw HttpError(r.code)
                     else -> {
                         dest.parentFile?.mkdirs()
                         val tmp = File(dest.path + ".part")
                         val body = r.body ?: throw HttpError(r.code)
                         body.byteStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                        if (dest.exists()) dest.delete()
                         if (!tmp.renameTo(dest)) throw HttpError(-1)
-                        return@withContext
+                        return
                     }
                 }
             }

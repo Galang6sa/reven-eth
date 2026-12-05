@@ -10,6 +10,7 @@ import id.sinau.data.fileNameOf
 import id.sinau.ui.AppData
 import id.sinau.ui.Kind
 import id.sinau.ui.at
+import id.sinau.ui.allowanceOf
 import id.sinau.ui.attendanceOf
 import id.sinau.ui.classesOn
 import id.sinau.ui.dateLabel
@@ -35,6 +36,10 @@ class AiTools(
     private val materi: () -> List<Materi>,
     private val saveNote: suspend (Note) -> Unit,
     private val onProposal: (List<StudyBlock>) -> Unit,
+    /** Unduh (bila perlu) lalu ambil teks materi. Berjalan di HP; hanya potongan teks yang dikirim ke AI. */
+    private val readMateri: suspend (Materi) -> String,
+    /** Pasang alarm sekali; mengembalikan pesan konfirmasi. */
+    private val addAlarm: (String, Long) -> String,
 ) {
     val spec: JsonArray = buildJsonArray {
         tool("ringkas_hari_ini", "Ringkasan hari ini: kuliah, tugas belum dikumpulkan, ujian 7 hari ke depan, presensi tidak tercatat.",
@@ -51,10 +56,23 @@ class AiTools(
                 "sampai" to prop("string", "YYYY-MM-DD"),
                 "min_menit" to prop("integer", "Durasi minimal slot, default 60"),
             ), listOf("dari", "sampai"))
-        tool("kehadiran", "Rekap kehadiran per mata kuliah dan daftar sesi yang tidak tercatat.",
+        tool("kehadiran", "Rekap kehadiran per mata kuliah, sisa jatah absen sebelum di bawah 75%, dan sesi yang tidak tercatat.",
             mapOf("matkul" to prop("string", "Opsional, sebagian nama matkul")))
         tool("cari", "Cari kata di catatan, judul materi, dan tugas.",
             mapOf("kata" to prop("string", "Kata kunci")), listOf("kata"))
+        tool("daftar_materi", "Daftar file materi ETHOL (judul, nama file, tanggal) per mata kuliah.",
+            mapOf("matkul" to prop("string", "Opsional, sebagian nama matkul")))
+        tool("baca_materi", "Baca ISI file materi (PDF/PPTX/DOCX) untuk meringkas, menjelaskan, atau membuat soal latihan. Teks panjang dibagi per bagian.",
+            mapOf(
+                "judul" to prop("string", "Judul atau nama file materi, mis. 'Topik 7'"),
+                "matkul" to prop("string", "Opsional, sebagian nama matkul untuk mempersempit"),
+                "bagian" to prop("integer", "Opsional, bagian ke- (mulai 1) bila teks panjang"),
+            ), listOf("judul"))
+        tool("pasang_alarm", "Pasang alarm berbunyi di HP pada waktu tertentu. HANYA jika pengguna meminta alarm/dibangunkan/diingatkan dengan bunyi.",
+            mapOf(
+                "waktu" to prop("string", "YYYY-MM-DDTHH:mm (WIB)"),
+                "judul" to prop("string", "Label alarm, mis. 'Bangun, kuliah Pancasila'"),
+            ), listOf("waktu"))
         tool("simpan_catatan", "Simpan catatan baru. HANYA jika pengguna meminta mencatat.",
             mapOf(
                 "isi" to prop("string", "Isi catatan"),
@@ -90,7 +108,10 @@ class AiTools(
                 "slot_kosong" -> free(d, now, a.date("dari") ?: now.toLocalDate(), a.date("sampai") ?: now.toLocalDate().plusDays(6), a.int("min_menit") ?: 60)
                 "kehadiran" -> attendance(d, a.str("matkul"))
                 "cari" -> search(d, now, a.str("kata").orEmpty())
+                "daftar_materi" -> listMateri(d, a.str("matkul"))
+                "baca_materi" -> readDoc(d, a.str("judul").orEmpty(), a.str("matkul"), a.int("bagian") ?: 1)
                 "simpan_catatan" -> note(a)
+                "pasang_alarm" -> alarm(a)
                 "usulkan_blok_belajar" -> propose(a)
                 else -> err("Alat tidak dikenal: $name")
             }
@@ -244,6 +265,9 @@ class AiTools(
                     put("hadir", a.attended)
                     put("total", a.total)
                     put("persen", a.pct ?: 0)
+                    val al = allowanceOf(a)
+                    put("sisa_jatah_absen", al.left)
+                    put("catatan_jatah", "asumsi 16 pertemuan per semester, batas hadir 75%")
                     putJsonArray("tidak_tercatat") {
                         s.filter { !it.attended }.forEach {
                             val t = at(it.time)
@@ -283,11 +307,66 @@ class AiTools(
         }
     }
 
+    private fun listMateri(d: AppData, matkul: String?) = buildJsonArray {
+        materi().filter { it.url != null }
+            .filter { m -> matkul == null || d.byId[m.courseId]?.nama?.contains(matkul, true) == true }
+            .take(60).forEach { m ->
+                addJsonObject {
+                    put("judul", m.title)
+                    put("file", fileNameOf(m.url.orEmpty()))
+                    put("matkul", d.byId[m.courseId]?.nama ?: "-")
+                    m.date?.let { put("tanggal", dateLabel(at(it).toLocalDate())) }
+                }
+            }
+    }
+
+    private suspend fun readDoc(d: AppData, q: String, matkul: String?, part: Int): JsonObject {
+        if (q.isBlank()) return err("Judul materi kosong")
+        val words = q.lowercase().split(' ', '-', '_').filter { it.length > 1 }
+        val pool = materi().filter { it.url != null }
+            .filter { m -> matkul == null || d.byId[m.courseId]?.nama?.contains(matkul, true) == true }
+        fun score(m: Materi): Int {
+            val hay = (m.title + " " + fileNameOf(m.url.orEmpty())).lowercase()
+            return if (hay.contains(q.lowercase())) 100 else words.count { hay.contains(it) }
+        }
+        val ranked = pool.map { it to score(it) }.filter { it.second > 0 }.sortedByDescending { it.second }
+        val best = ranked.firstOrNull() ?: return err("Materi \"$q\" tidak ditemukan. Pakai daftar_materi untuk melihat judul yang ada.")
+        val tied = ranked.filter { it.second == best.second }
+        if (tied.size > 1 && best.second < 100) {
+            return buildJsonObject {
+                put("pilih_salah_satu", true)
+                putJsonArray("kandidat") {
+                    tied.take(6).forEach { (m, _) -> add("${m.title} · ${fileNameOf(m.url.orEmpty())} (${d.byId[m.courseId]?.nama ?: "-"})") }
+                }
+            }
+        }
+        val m = best.first
+        val text = readMateri(m)
+        if (text.isBlank()) return err("Isi file kosong atau berupa gambar hasil scan, jadi teksnya tidak bisa dibaca.")
+        val size = 12_000
+        val total = (text.length + size - 1) / size
+        val p = part.coerceIn(1, total)
+        return buildJsonObject {
+            put("judul", m.title)
+            put("file", fileNameOf(m.url.orEmpty()))
+            put("matkul", d.byId[m.courseId]?.nama ?: "-")
+            put("bagian", p)
+            put("total_bagian", total)
+            put("isi", text.substring((p - 1) * size, minOf(text.length, p * size)))
+        }
+    }
+
     private suspend fun note(a: JsonObject): JsonObject {
         val isi = a.str("isi") ?: return err("Isi catatan kosong")
         val t = System.currentTimeMillis()
         saveNote(Note(courseId = a.int("matkul_id"), title = a.str("judul").orEmpty(), body = isi, createdAt = t, updatedAt = t))
         return buildJsonObject { put("ok", true) }
+    }
+
+    private fun alarm(a: JsonObject): JsonObject {
+        val t = a.str("waktu")?.let(::parseDt) ?: return err("Format waktu tidak valid; pakai YYYY-MM-DDTHH:mm")
+        val msg = addAlarm(a.str("judul").orEmpty(), t.atZone(WIB).toInstant().toEpochMilli())
+        return buildJsonObject { put("hasil", msg) }
     }
 
     private fun propose(a: JsonObject): JsonObject {

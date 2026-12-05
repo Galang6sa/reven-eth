@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.HowToReg
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -98,14 +99,19 @@ fun NotifScreen(vm: AppViewModel, nav: Nav) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop) }
-        item { ScreenTitle("Notifikasi", "${notifs.count { it.unread }} belum dibaca") }
+        item {
+            val unread = notifs.count { it.unread }
+            ScreenTitle("Notifikasi", "$unread belum dibaca") {
+                if (unread > 0) PillButton("Baca semua", onClick = { vm.markAllRead() }, icon = Icons.Rounded.DoneAll, primary = false)
+            }
+        }
         item {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NotifFilter.entries.forEach { f -> ChoiceChip(f.label, filter == f) { filter = f } }
                 ChoiceChip("Belum dibaca", unreadOnly, Tok.Pink) { unreadOnly = !unreadOnly }
             }
         }
-        if (shown.isEmpty()) item { EmptyNote("Tidak ada notifikasi.") }
+        if (shown.isEmpty()) item { MascotNote(if (unreadOnly) "Semua sudah dibaca. Santai dulu." else "Tidak ada notifikasi.") }
         grouped.forEach { (date, list) ->
             item(key = "h$date") {
                 Text(

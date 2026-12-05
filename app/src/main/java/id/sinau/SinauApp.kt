@@ -6,6 +6,7 @@ import id.sinau.data.CookieStore
 import id.sinau.data.EtholApi
 import id.sinau.data.Repository
 import id.sinau.data.SinauDb
+import id.sinau.system.Alarms
 import id.sinau.work.NotifWorker
 import id.sinau.work.Notifs
 import java.time.ZoneId
@@ -20,7 +21,9 @@ class SinauApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         Notifs.createChannels(this)
+        Alarms.createChannel(this)
         NotifWorker.schedule(this)
+        Alarms.rescheduleAsync(this)
     }
 }
 

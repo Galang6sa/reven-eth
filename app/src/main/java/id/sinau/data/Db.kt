@@ -64,6 +64,9 @@ abstract class SinauDao {
     @Query("SELECT id FROM Notif") abstract suspend fun notifIds(): List<String>
     @Query("SELECT COUNT(*) FROM Notif") abstract suspend fun notifCount(): Int
     @Query("UPDATE Notif SET unread = :unread WHERE id = :id") abstract suspend fun setUnread(id: String, unread: Boolean)
+    @Query("UPDATE Notif SET unread = 0") abstract suspend fun markAllRead()
+    @Query("SELECT * FROM Notif WHERE code = :code AND createdAt >= :since ORDER BY createdAt DESC")
+    abstract suspend fun notifsSince(code: String, since: Long): List<Notif>
     @Query("SELECT * FROM Notif ORDER BY createdAt DESC") abstract fun notifs(): Flow<List<Notif>>
 
     @Query("DELETE FROM Session WHERE courseId = :courseId") abstract suspend fun clearSessions(courseId: Int)
@@ -81,6 +84,7 @@ abstract class SinauDao {
     @Query("SELECT * FROM Materi ORDER BY courseId, position") abstract fun materi(): Flow<List<Materi>>
 
     @Query("SELECT * FROM Note ORDER BY updatedAt DESC") abstract fun notes(): Flow<List<Note>>
+    @Query("SELECT * FROM Note ORDER BY updatedAt DESC") abstract suspend fun noteList(): List<Note>
     @Insert(onConflict = OnConflictStrategy.REPLACE) abstract suspend fun saveNote(n: Note): Long
     @Query("DELETE FROM Note WHERE id = :id") abstract suspend fun deleteNote(id: Long)
 }

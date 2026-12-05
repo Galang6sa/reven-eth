@@ -8,6 +8,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import id.sinau.system.Launch
+import id.sinau.ui.BlekStyle
 import id.sinau.ui.DeepLinks
 import id.sinau.ui.SinauRoot
 import id.sinau.ui.SinauTheme
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         handle(intent)
+        BlekStyle.load(this)
         setContent { SinauTheme { SinauRoot() } }
     }
 

@@ -1,0 +1,216 @@
+package id.sinau.ui
+
+import android.content.Context
+import android.provider.Settings
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import id.sinau.R
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** Warna badan Blek (dari palet Sinau). Badan hitam bermuka putih; badan berwarna bermuka hitam. */
+enum class BlekColor(val label: String, val color: Color) {
+    Hitam("Hitam", Tok.Ink),
+    Pink("Pink", Tok.Pink),
+    Biru("Biru", Tok.Blue),
+    Hijau("Hijau", Tok.Green),
+}
+
+/** Pilihan warna Blek, disimpan di HP dan dibaca semua layar. */
+object BlekStyle {
+    var color by mutableStateOf(BlekColor.Hitam)
+        private set
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("sinau_ui", Context.MODE_PRIVATE)
+
+    fun load(ctx: Context) {
+        val saved = prefs(ctx).getString("blek", null)
+        color = BlekColor.entries.firstOrNull { it.name == saved } ?: BlekColor.Hitam
+    }
+
+    fun save(ctx: Context, c: BlekColor) {
+        color = c
+        prefs(ctx).edit().putString("blek", c.name).apply()
+    }
+}
+
+/** Warna kartu tempat Blek berada; kalau sama dengan warna badannya, Blek otomatis pakai badan hitam. */
+val LocalCardColor = staticCompositionLocalOf<Color?> { null }
+
+/**
+ * Pose Blek. `eyes` = posisi mata (kanvas 300) untuk animasi kedip; null = pose tanpa kedip.
+ */
+enum class Pose(val black: Int, val pink: Int, val blue: Int, val green: Int, val eyes: List<Offset>? = null) {
+    Normal(R.drawable.blek_normal, R.drawable.blek_normal_pink, R.drawable.blek_normal_biru, R.drawable.blek_normal_hijau,
+        listOf(Offset(116f, 110f), Offset(131f, 110f))),
+    Senang(R.drawable.blek_senang, R.drawable.blek_senang_pink, R.drawable.blek_senang_biru, R.drawable.blek_senang_hijau),
+    Panik(R.drawable.blek_panik, R.drawable.blek_panik_pink, R.drawable.blek_panik_biru, R.drawable.blek_panik_hijau),
+    Tidur(R.drawable.blek_tidur, R.drawable.blek_tidur_pink, R.drawable.blek_tidur_biru, R.drawable.blek_tidur_hijau),
+    Mikir(R.drawable.blek_mikir, R.drawable.blek_mikir_pink, R.drawable.blek_mikir_biru, R.drawable.blek_mikir_hijau,
+        listOf(Offset(126f, 106f), Offset(141f, 106f))),
+    Hadir(R.drawable.blek_hadir, R.drawable.blek_hadir_pink, R.drawable.blek_hadir_biru, R.drawable.blek_hadir_hijau),
+    Alarm(R.drawable.blek_alarm, R.drawable.blek_alarm_pink, R.drawable.blek_alarm_biru, R.drawable.blek_alarm_hijau),
+    Baca(R.drawable.blek_baca, R.drawable.blek_baca_pink, R.drawable.blek_baca_biru, R.drawable.blek_baca_hijau,
+        listOf(Offset(122f, 115f), Offset(137f, 115f)));
+
+    fun res(c: BlekColor): Int = when (c) {
+        BlekColor.Hitam -> black
+        BlekColor.Pink -> pink
+        BlekColor.Biru -> blue
+        BlekColor.Hijau -> green
+    }
+}
+
+/** Hormati setelan "Hapus animasi" / skala animasi 0 di Opsi pengembang & aksesibilitas. */
+@Composable
+fun rememberReducedMotion(): Boolean {
+    val ctx = LocalContext.current
+    return remember {
+        runCatching {
+            Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+}
+
+private fun periodOf(p: Pose) = when (p) {
+    Pose.Senang, Pose.Hadir -> 1_100
+    Pose.Panik -> 1_400
+    Pose.Tidur -> 3_400
+    Pose.Mikir -> 3_000
+    Pose.Alarm -> 1_600
+    else -> 2_600
+}
+
+/**
+ * Blek beranimasi sesuai pose:
+ * Normal/Baca mengangguk pelan & berkedip, Senang/Hadir melompat, Panik gemetar,
+ * Tidur bernapas, Mikir memiringkan badan & berkedip, Alarm bergetar seperti jam berdering.
+ */
+@Composable
+fun Blek(
+    pose: Pose,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    on: Color? = null,
+    tint: BlekColor? = null,
+    animate: Boolean = true,
+) {
+    val chosen = tint ?: BlekStyle.color
+    val bg = on ?: LocalCardColor.current
+    val body = if (chosen != BlekColor.Hitam && bg == chosen.color) BlekColor.Hitam else chosen
+    val moving = animate && !rememberReducedMotion()
+
+    val phase = if (moving) {
+        val inf = rememberInfiniteTransition(label = "blek")
+        inf.animateFloat(
+            0f, 1f, infiniteRepeatable(tween(periodOf(pose), easing = LinearEasing), RepeatMode.Restart), label = "fase",
+        )
+    } else remember { mutableFloatStateOf(0f) }
+
+    val enter = remember(pose) { Animatable(if (moving) 0.86f else 1f) }
+    LaunchedEffect(pose, moving) { if (moving) enter.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 320f)) }
+
+    var blink by remember { mutableStateOf(false) }
+    if (moving && pose.eyes != null) {
+        LaunchedEffect(pose) {
+            while (true) {
+                delay(Random.nextLong(2_400, 4_800))
+                blink = true
+                delay(130)
+                blink = false
+            }
+        }
+    }
+
+    Box(
+        modifier.size(size).graphicsLayer {
+            val p = phase.value
+            val w = this.size.width
+            val s = enter.value
+            var dx = 0f
+            var dy = 0f
+            var rot = 0f
+            var sx = 1f
+            var sy = 1f
+            when (pose) {
+                Pose.Normal, Pose.Baca -> dy = -0.018f * sin(2 * PI * p).toFloat()
+                Pose.Senang, Pose.Hadir -> {
+                    val h = abs(sin(PI * p)).toFloat()
+                    val land = (1 - h) * (1 - h) * (1 - h)
+                    dy = -0.07f * h
+                    sx = 1 + 0.05f * land
+                    sy = 1 - 0.05f * land
+                }
+                Pose.Panik -> {
+                    dx = 0.012f * sin(2 * PI * 7 * p).toFloat()
+                    dy = -0.01f * sin(2 * PI * p).toFloat()
+                }
+                Pose.Tidur -> {
+                    val b = sin(2 * PI * p).toFloat()
+                    sy = 1 + 0.035f * b
+                    sx = 1 - 0.015f * b
+                }
+                Pose.Mikir -> rot = 4f * sin(2 * PI * p).toFloat()
+                Pose.Alarm -> rot = if (p < 0.4f) 7f * sin(2 * PI * 10 * p).toFloat() else 0f
+            }
+            translationX = dx * w
+            translationY = dy * w
+            rotationZ = rot
+            scaleX = sx * s
+            scaleY = sy * s
+            alpha = ((s - 0.86f) / 0.14f).coerceIn(0f, 1f) * 0.6f + 0.4f
+            transformOrigin = TransformOrigin(0.5f, 0.88f)
+        },
+    ) {
+        Image(painterResource(pose.res(body)), contentDescription = null, modifier = Modifier.fillMaxSize())
+        val eyes = pose.eyes
+        if (blink && eyes != null) {
+            val face = if (body == BlekColor.Hitam) Color.White else Tok.Ink
+            Canvas(Modifier.fillMaxSize()) {
+                val k = this.size.width / 300f
+                eyes.forEach { e ->
+                    drawCircle(body.color, radius = 6.2f * k, center = Offset(e.x * k, e.y * k))
+                    drawLine(face, Offset((e.x - 5f) * k, e.y * k), Offset((e.x + 5f) * k, e.y * k), 3.6f * k, StrokeCap.Round)
+                }
+            }
+        }
+    }
+}
+
+/** Kartu kosong yang ramah: Blek + pesan. */
+@Composable
+fun MascotNote(text: String, pose: Pose = Pose.Tidur, color: Color = Tok.Surface) {
+    FlatCard(color = color) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Blek(pose, 64.dp)
+            Spacer(Modifier.width(14.dp))
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2, modifier = Modifier.weight(1f))
+        }
+    }
+}

@@ -101,3 +101,33 @@ data class Attendance(val attended: Int, val total: Int) {
 }
 
 fun attendanceOf(s: List<Session>) = Attendance(s.count { it.attended }, s.size)
+
+/** Web ETHOL menghitung satu semester 16 pertemuan; kalau sesi yang dibuka sudah lebih banyak, pakai jumlah itu. */
+const val PLANNED_MEETINGS = 16
+
+/** Jatah absen: berapa kali lagi boleh tidak hadir sebelum kehadiran akhir di bawah [MIN_ATTENDANCE]%. */
+data class Allowance(val allowed: Int, val used: Int) {
+    val left: Int get() = allowed - used
+}
+
+fun allowanceOf(a: Attendance): Allowance {
+    val planned = maxOf(PLANNED_MEETINGS, a.total)
+    val mustAttend = (planned * MIN_ATTENDANCE + 99) / 100
+    return Allowance(planned - mustAttend, a.total - a.attended)
+}
+
+fun allowanceText(al: Allowance): String = when {
+    al.left > 1 -> "Masih boleh absen ${al.left}× sebelum di bawah $MIN_ATTENDANCE%"
+    al.left == 1 -> "Tinggal 1× lagi boleh absen sebelum di bawah $MIN_ATTENDANCE%"
+    al.left == 0 -> "Jatah absen habis. Jangan bolos lagi."
+    else -> "Sudah lewat batas ${-al.left}× dari jatah absen"
+}
+
+/** Hitung mundur presisi detik: "2 hari 03:12:09" atau "03:12:09". */
+fun countdownClock(leftMs: Long): String {
+    if (leftMs <= 0) return "lewat"
+    val s = leftMs / 1000
+    val days = s / 86_400
+    val clock = "%02d:%02d:%02d".format((s % 86_400) / 3600, (s % 3600) / 60, s % 60)
+    return if (days > 0) "$days hari $clock" else clock
+}

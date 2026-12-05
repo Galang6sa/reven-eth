@@ -4,18 +4,16 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.service.quicksettings.TileService
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.*
+import id.sinau.R
 import id.sinau.WIB
 import id.sinau.container
 import id.sinau.data.AuthExpired
@@ -24,19 +22,21 @@ import id.sinau.data.Notif
 import id.sinau.data.PresensiStatus
 import id.sinau.data.Repository
 import id.sinau.data.Task
+import id.sinau.system.Alarms
 import id.sinau.system.CalendarSync
 import id.sinau.system.Launch
 import id.sinau.system.PresensiTileService
 import id.sinau.system.SinauWidget
 import id.sinau.system.snapshot
 import id.sinau.ui.classesOn
+import id.sinau.ui.courseId
 import java.time.Duration
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
 /**
- * Tiap ±15 menit: notif ETHOL, pengingat deadline, cek presensi untuk kuliah hari ini,
- * sinkron penuh ringan tiap 6 jam, kalender sekali sehari, dan perbarui widget.
+ * Tiap ±15 menit: notif ETHOL (termasuk presensi kuliah pengganti), pengingat deadline,
+ * cek presensi untuk kuliah hari ini, sinkron penuh + rekap presensi tiap 6 jam, kalender sekali sehari, widget.
  */
 class NotifWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
@@ -46,15 +46,25 @@ class NotifWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         val now = ZonedDateTime.now(WIB)
         return try {
             if (now.hour in 6..22 && BgSync.due(ctx)) {
-                runCatching { c.repo.syncAll(); BgSync.mark(ctx) }
+                runCatching {
+                    c.repo.syncAll()
+                    BgSync.mark(ctx)
+                    // Dulu rekap presensi hanya diperbarui saat app dibuka.
+                    c.repo.syncAttendance(force = true)
+                }
             }
-            if (now.hour >= 6) c.repo.syncNotifs().forEach { Notifs.show(ctx, it) }
+            if (now.hour >= 6) {
+                val fresh = c.repo.syncNotifs()
+                fresh.filter { it.code != "PRESENSI-KULIAH" }.forEach { Notifs.show(ctx, it) }
+                PresensiWatch.fromNotifs(ctx, c.repo, fresh.filter { it.code == "PRESENSI-KULIAH" })
+            }
             Reminders.run(ctx, c.repo, now)
             PresensiWatch.run(ctx, c.repo, now)
             if (CalendarSync.isEnabled(ctx) && CalendarSync.hasPermission(ctx) && CalendarSync.due(ctx)) {
                 runCatching { CalendarSync.sync(ctx, c.repo.snapshot()) }
             }
             runCatching { SinauWidget.refresh(ctx) }
+            runCatching { Alarms.reschedule(ctx) }
             Result.success()
         } catch (e: AuthExpired) {
             Notifs.loginNeeded(ctx)
@@ -128,14 +138,31 @@ object PresensiWatch {
         }
     }
 
-    suspend fun check(ctx: Context, repo: Repository, course: Course, classEnd: Long) {
+    /**
+     * Kuliah pengganti: dosen bisa membuka presensi di luar jadwal (Sabtu, malam, hari lain).
+     * Begitu notif ETHOL "PRESENSI-KULIAH" masuk, cek langsung tanpa melihat jadwal.
+     */
+    suspend fun fromNotifs(ctx: Context, repo: Repository, list: List<Notif>) {
+        if (list.isEmpty()) return
+        val courses = repo.courseList().associateBy { it.id }
+        list.distinctBy { it.courseId() }.forEach { n ->
+            val course = n.courseId()?.let { courses[it] }
+            if (course == null) { Notifs.show(ctx, n); return@forEach }
+            val done = runCatching { check(ctx, repo, course, System.currentTimeMillis() + 2 * 3_600_000L) }.isSuccess
+            if (!done) Notifs.show(ctx, n)
+        }
+    }
+
+    suspend fun check(ctx: Context, repo: Repository, course: Course, classEnd: Long): PresensiStatus {
         val s = repo.presensiStatus(course)
         val changed = store(ctx, course, s, classEnd)
-        if (s.open && !s.attended && s.key != null && repo.firstTime("presensi-${s.key}")) Notifs.presensi(ctx, course)
+        if (s.open && !s.attended && s.key != null && repo.firstTime("presensi-${s.key}")) Notifs.presensi(ctx, course, s.key)
+        if (s.attended) Notifs.cancelPresensi(ctx, course)
         if (changed) {
             runCatching { TileService.requestListeningState(ctx, ComponentName(ctx, PresensiTileService::class.java)) }
             runCatching { SinauWidget.refresh(ctx) }
         }
+        return s
     }
 
     /** Simpan status terbuka untuk widget & tile; mengembalikan true bila status berubah. */
@@ -176,6 +203,9 @@ object Notifs {
     private const val INFO = "info"
     private const val AKUN = "akun"
 
+    /** Ikon status bar: siluet Blek (putih, dibaca sistem sebagai alpha). */
+    private val icon = R.drawable.ic_stat_blek
+
     fun createChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         listOf(
@@ -199,7 +229,7 @@ object Notifs {
         post(
             ctx, n.id.hashCode(),
             NotificationCompat.Builder(ctx, channel)
-                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setSmallIcon(icon)
                 .setContentTitle(title)
                 .setContentText(n.text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
@@ -208,42 +238,53 @@ object Notifs {
         )
     }
 
-    fun presensi(ctx: Context, course: Course) {
-        val web = PendingIntent.getActivity(
-            ctx, course.id + 7,
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://ethol.pens.ac.id/mahasiswa/matakuliah/${course.id}")),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
+    /**
+     * "Presensi sekarang" membuka Sinau lalu langsung mengirim presensi (tetap atas ketukanmu).
+     * Lewat app, bukan di latar, supaya kontrak kuliah yang belum disetujui bisa ditampilkan dulu.
+     */
+    fun presensi(ctx: Context, course: Course, key: String) {
         post(
             ctx, course.id,
             NotificationCompat.Builder(ctx, PRESENSI)
-                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setSmallIcon(icon)
                 .setContentTitle("Presensi dibuka")
                 .setContentText(course.nama)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setContentIntent(Launch.pending(ctx, "presensi", course.id))
-                .addAction(0, "Buka presensi", web)
+                .addAction(0, "Presensi sekarang", Launch.pending(ctx, "presensi_now:${course.id}:$key", course.id + 500_000))
+                .setTimeoutAfter(3 * 3_600_000L)
                 .setAutoCancel(true),
         )
     }
 
+    fun cancelPresensi(ctx: Context, course: Course) {
+        NotificationManagerCompat.from(ctx).cancel(course.id)
+    }
+
+    /** Pengingat deadline dengan hitung mundur langsung di panel notifikasi. */
     fun reminder(ctx: Context, t: Task, course: Course?, label: String) {
-        post(
-            ctx, 100_000 + t.id,
-            NotificationCompat.Builder(ctx, PENGINGAT)
-                .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                .setContentTitle("Deadline $label")
-                .setContentText(listOfNotNull(t.title, course?.nama).joinToString(" · "))
-                .setContentIntent(Launch.pending(ctx, "home", 100_000 + t.id))
-                .setAutoCancel(true),
-        )
+        val b = NotificationCompat.Builder(ctx, PENGINGAT)
+            .setSmallIcon(icon)
+            .setContentTitle("Deadline $label")
+            .setContentText(listOfNotNull(t.title, course?.nama).joinToString(" · "))
+            .setContentIntent(Launch.pending(ctx, "task:${t.id}", 100_000 + t.id))
+            .setAutoCancel(true)
+        t.deadline?.let { dl ->
+            val left = dl - System.currentTimeMillis()
+            if (left > 0) {
+                b.setWhen(dl).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
+                b.setTimeoutAfter(left)
+            }
+        }
+        post(ctx, 100_000 + t.id, b)
     }
 
     fun loginNeeded(ctx: Context) {
         post(
             ctx, 1,
             NotificationCompat.Builder(ctx, AKUN)
-                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setSmallIcon(icon)
                 .setContentTitle("Login ETHOL lagi")
                 .setContentText("Sesi habis. Buka Sinau untuk masuk ulang.")
                 .setContentIntent(Launch.pending(ctx, "home", 1))

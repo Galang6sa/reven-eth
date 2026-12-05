@@ -9,7 +9,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,13 +86,19 @@ fun RingChart(
     stroke: Dp = 10.dp,
     center: @Composable () -> Unit = {},
 ) {
+    // Cincin terisi dari 0 saat pertama tampil, lalu bergeser halus kalau angkanya berubah.
+    val reduced = rememberReducedMotion()
+    val anim = remember { Animatable(if (reduced) fraction else 0f) }
+    LaunchedEffect(fraction) {
+        if (reduced) anim.snapTo(fraction) else anim.animateTo(fraction, tween(900, easing = FastOutSlowInEasing))
+    }
     Box(Modifier.size(diameter), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val sw = stroke.toPx()
             val topLeft = Offset(sw / 2, sw / 2)
             val arc = Size(size.width - sw, size.height - sw)
             drawArc(track, -90f, 360f, false, topLeft, arc, style = Stroke(sw))
-            val sweep = 360f * fraction.coerceIn(0f, 1f)
+            val sweep = 360f * anim.value.coerceIn(0f, 1f)
             if (sweep > 0f) drawArc(fill, -90f, sweep, false, topLeft, arc, style = Stroke(sw, cap = StrokeCap.Round))
         }
         center()
@@ -96,8 +107,14 @@ fun RingChart(
 
 @Composable
 fun HBar(fraction: Float, fill: Color, track: Color, modifier: Modifier = Modifier, height: Dp = 12.dp) {
+    val reduced = rememberReducedMotion()
+    val anim = remember { Animatable(if (reduced) fraction else 0f) }
+    LaunchedEffect(fraction) {
+        if (reduced) anim.snapTo(fraction) else anim.animateTo(fraction, tween(800, easing = FastOutSlowInEasing))
+    }
     Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(track)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).clip(CircleShape).background(fill))
+        val w = anim.value.coerceIn(0f, 1f)
+        if (w > 0f) Box(Modifier.fillMaxHeight().fillMaxWidth(w).clip(CircleShape).background(fill))
     }
 }
 

@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -50,6 +51,13 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
     val calPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.all { it }) vm.setCalendar(true) else status = "Izin kalender ditolak."
     }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.exportBackup(uri)
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importBackup(uri)
+    }
+    var diag by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     val run: (String, suspend () -> String) -> Unit = { label, block ->
         if (!busy) {
             busy = true
@@ -191,6 +199,99 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
             }
         }
 
+        item { SectionTitle("Maskot") }
+        item {
+            FlatCard {
+                Text("Warna Blek", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Badan hitam bermuka putih; badan berwarna bermuka hitam. Di kartu yang warnanya sama, Blek otomatis jadi hitam supaya tetap kelihatan.",
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BlekColor.entries.forEach { c ->
+                        val sel = BlekStyle.color == c
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Tok.Card)
+                                .then(if (sel) Modifier.border(2.dp, Tok.Ink, RoundedCornerShape(20.dp)) else Modifier)
+                                .clickable { BlekStyle.save(ctx, c) }
+                                .padding(vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Blek(if (sel) Pose.Senang else Pose.Normal, 56.dp, on = Tok.Card, tint = c, animate = sel)
+                            Text(
+                                c.label, style = MaterialTheme.typography.labelLarge,
+                                color = if (sel) Tok.Ink else Tok.Ink3,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { SectionTitle("Alarm") }
+        item {
+            FlatCard(onClick = { nav.alarms() }) {
+                Text("Alarm kuliah, deadline & ujian", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Bunyi seperti alarm jam, tetap tepat waktu walau HP tidur. Atur di sini, atau minta AI: \"bangunin aku jam 5\".",
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                )
+                Spacer(Modifier.height(12.dp))
+                PillButton("Atur alarm", onClick = { nav.alarms() })
+            }
+        }
+
+        item { SectionTitle("Cadangan") }
+        item {
+            FlatCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Catatan & riwayat chat AI", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Simpan ke satu file JSON (mis. ke Drive), lalu pulihkan di HP baru. Data ETHOL tidak perlu dicadangkan.",
+                            style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Blek(Pose.Normal, 52.dp)
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton("Ekspor", onClick = {
+                        val stamp = java.time.LocalDate.now(id.sinau.WIB).toString()
+                        exportLauncher.launch("sinau-cadangan-$stamp.json")
+                    })
+                    PillButton("Pulihkan", container = Tok.Card, content = Tok.Ink, onClick = {
+                        importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                    })
+                }
+            }
+        }
+
+        item { SectionTitle("Status sinkron") }
+        item {
+            FlatCard {
+                Text("Diagnostik", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Kalau presensi tidak tersinkron, buka ini dan kirim tangkapan layarnya. Nilai cookie tidak ditampilkan.",
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                )
+                Spacer(Modifier.height(12.dp))
+                val rows = diag
+                if (rows == null) {
+                    PillButton("Tampilkan", container = Tok.Card, content = Tok.Ink, onClick = { diag = vm.diagnostics() })
+                } else {
+                    rows.forEach { (k, v) ->
+                        Text(k, style = MaterialTheme.typography.labelLarge, color = Tok.Ink2)
+                        Text(v, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    PillButton("Muat ulang", container = Tok.Card, content = Tok.Ink, onClick = { diag = vm.diagnostics() })
+                }
+            }
+        }
+
         item { SectionTitle("Akun") }
         item {
             FlatCard {
@@ -202,7 +303,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
         }
         item {
             Text(
-                "Sinau v0.4 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
+                "Sinau v0.7 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
                 color = Tok.Ink3, modifier = Modifier.padding(start = 4.dp),
             )
         }

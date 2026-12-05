@@ -190,7 +190,7 @@ fun MateriScreen(vm: AppViewModel, nav: Nav) {
                 }
             }
         } else {
-            if (materi.isEmpty()) item { EmptyNote("Belum ada materi tersimpan. Ketuk ↻ untuk menarik dari ETHOL.") }
+            if (materi.isEmpty()) item { MascotNote("Belum ada materi tersimpan. Ketuk ↻ untuk menarik dari ETHOL.", Pose.Baca) }
             if (latest.isNotEmpty()) {
                 item { SectionTitle("Terbaru") }
                 item {

@@ -54,10 +54,26 @@ class CookieStore(context: Context) : CookieJar {
 
     private fun Cookie.id() = "$domain|$path|$name"
 
+    /**
+     * Cookie dari server menggantikan cookie bernama sama di path mana pun.
+     * Cookie hasil impor WebView semuanya ber-path "/", sedangkan server bisa mengirim ulang cookie refresh
+     * dengan path khusus. Tanpa ini jar menyimpan dua cookie bernama sama, server membaca yang lama,
+     * refresh gagal, dan sesi dianggap habis tiap ±15 menit.
+     */
     @Synchronized
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        cookies.forEach { jar[it.id()] = it }
+        cookies.forEach { c ->
+            jar.entries.removeAll { (_, old) -> old.name == c.name && old.domain == c.domain }
+            jar[c.id()] = c
+        }
         persist()
+    }
+
+    /** Ringkasan untuk layar diagnostik: nama, path, dan masa berlaku. Nilai cookie tidak pernah ditampilkan. */
+    @Synchronized
+    fun summary(): List<String> = jar.values.map { c ->
+        val exp = if (c.persistent) java.time.Instant.ofEpochMilli(c.expiresAt).toString().take(16).replace('T', ' ') else "sesi"
+        "${c.name} · path ${c.path} · $exp"
     }
 
     @Synchronized

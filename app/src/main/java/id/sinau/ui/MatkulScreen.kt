@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,6 +38,7 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
     val now by vm.now.collectAsStateWithLifecycle()
     val notes by vm.notes.collectAsStateWithLifecycle()
     val materi by vm.materi.collectAsStateWithLifecycle()
+    val syncing by vm.syncing.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(initial) }
     var contact by remember { mutableStateOf<Pair<String?, String?>>(null to null) }
     val c = d.byId[courseId]
@@ -123,7 +125,7 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
                 if (tasks.isEmpty()) item { EmptyNote("Belum ada tugas.") }
                 else item { TaskStack(tasks, d, now) { nav.task(it.id) } }
             }
-            CourseTab.Presensi -> item { AttendanceDetail(sessions) }
+            CourseTab.Presensi -> item { AttendanceDetail(sessions, syncing) { vm.refreshAttendance(courseId) } }
             CourseTab.Catatan -> {
                 item { PillButton("Catatan baru", onClick = { nav.editor(null, courseId) }, icon = Icons.Rounded.Edit) }
                 if (courseNotes.isEmpty()) item { EmptyNote("Belum ada catatan untuk matkul ini.") }
@@ -134,59 +136,94 @@ fun CourseScreen(vm: AppViewModel, nav: Nav, courseId: Int, initial: CourseTab) 
 }
 
 @Composable
-private fun AttendanceDetail(sessions: List<Session>) {
+private fun AttendanceDetail(sessions: List<Session>, syncing: Boolean, onRefresh: () -> Unit) {
     val att = attendanceOf(sessions)
     val pct = att.pct
-    FlatCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RingChart(
-                (pct ?: 0) / 100f, if ((pct ?: 100) < MIN_ATTENDANCE) Tok.Pink else Tok.Green,
-                Tok.CardMuted, diameter = 92.dp, stroke = 12.dp,
-            ) { Text(pct?.let { "$it%" } ?: "–", style = MaterialTheme.typography.titleMedium) }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Kehadiran", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (att.total == 0) "Belum ada data. Ketuk ↻ di Beranda." else "Hadir ${att.attended} dari ${att.total} sesi",
-                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
-                )
-                val missed = att.total - att.attended
-                if (missed > 0) Text("$missed sesi tidak tercatat", style = MaterialTheme.typography.labelLarge, color = Tok.PinkInk)
-            }
-        }
-        if (sessions.isNotEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            sessions.chunked(7).forEachIndexed { row, chunk ->
-                Row(Modifier.padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    chunk.forEachIndexed { i, s ->
-                        Box(
-                            Modifier.size(34.dp).clip(CircleShape).background(if (s.attended) Tok.Green else Tok.Pink),
-                            contentAlignment = Alignment.Center,
-                        ) { Text("${row * 7 + i + 1}", style = MaterialTheme.typography.labelLarge) }
+    val al = allowanceOf(att)
+    Column {
+        if (att.total > 0) {
+            FlatCard(color = if (al.left <= 1) Tok.Pink else Tok.Green) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Blek(
+                        when {
+                            al.left < 0 -> Pose.Panik
+                            al.left <= 1 -> Pose.Mikir
+                            else -> Pose.Senang
+                        },
+                        60.dp,
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (al.left >= 0) "Sisa jatah absen: ${al.left}×" else "Lewat batas ${-al.left}×",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(allowanceText(al), style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
+                        Text(
+                            "Asumsi $PLANNED_MEETINGS pertemuan, wajib hadir $MIN_ATTENDANCE%.",
+                            style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
+                        )
                     }
                 }
             }
-            val missedList = sessions.filter { !it.attended }
-            if (missedList.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                missedList.forEach { s ->
-                    val t = at(s.time)
+            Spacer(Modifier.height(14.dp))
+        }
+        FlatCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RingChart(
+                    (pct ?: 0) / 100f, if ((pct ?: 100) < MIN_ATTENDANCE) Tok.Pink else Tok.Green,
+                    Tok.CardMuted, diameter = 92.dp, stroke = 12.dp,
+                ) { Text(pct?.let { "$it%" } ?: "–", style = MaterialTheme.typography.titleMedium) }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Kehadiran", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "• ${dayName(t.toLocalDate())}, ${dateLabel(t.toLocalDate())} ${t.format(hm)}",
+                        if (att.total == 0) "Belum ada data. Tarik ulang di bawah." else "Hadir ${att.attended} dari ${att.total} sesi",
                         style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                     )
+                    val missed = att.total - att.attended
+                    if (missed > 0) Text("$missed sesi tidak tercatat", style = MaterialTheme.typography.labelLarge, color = Tok.PinkInk)
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                listOf(Tok.Green to "Hadir", Tok.Pink to "Tidak tercatat").forEach { (color, label) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-                        Spacer(Modifier.width(4.dp))
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
+            if (sessions.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                sessions.chunked(7).forEachIndexed { row, chunk ->
+                    Row(Modifier.padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        chunk.forEachIndexed { i, s ->
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape).background(if (s.attended) Tok.Green else Tok.Pink),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("${row * 7 + i + 1}", style = MaterialTheme.typography.labelLarge) }
+                        }
+                    }
+                }
+                val missedList = sessions.filter { !it.attended }
+                if (missedList.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    missedList.forEach { s ->
+                        val t = at(s.time)
+                        Text(
+                            "• ${dayName(t.toLocalDate())}, ${dateLabel(t.toLocalDate())} ${t.format(hm)}",
+                            style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    listOf(Tok.Green to "Hadir", Tok.Pink to "Tidak tercatat").forEach { (color, label) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+                            Spacer(Modifier.width(4.dp))
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
+                        }
                     }
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            PillButton(
+                if (syncing) "Menarik…" else "Tarik ulang dari ETHOL", icon = Icons.Rounded.Refresh,
+                container = Tok.Card, content = Tok.Ink, onClick = { if (!syncing) onRefresh() },
+            )
         }
     }
 }

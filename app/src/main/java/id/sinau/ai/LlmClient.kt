@@ -28,7 +28,14 @@ data class AiConfig(
     val ready: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank()
 }
 
-data class ChatMsg(val role: String, val text: String, val proposal: List<StudyBlock>? = null, val added: Boolean = false)
+data class ChatMsg(
+    val role: String,
+    val text: String,
+    val proposal: List<StudyBlock>? = null,
+    val added: Boolean = false,
+    /** id baris di database riwayat chat (0 = belum disimpan). */
+    val id: Long = 0,
+)
 
 class LlmError(message: String) : Exception(message)
 
@@ -135,6 +142,16 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
     private val history = mutableListOf<JsonObject>()
 
     fun reset() = history.clear()
+
+    /** Riwayat (termasuk tool-call) untuk disimpan ke database. */
+    fun snapshot(): JsonArray = JsonArray(history.toList())
+
+    /** Pulihkan konteks percakapan lama supaya AI ingat isi chat sebelumnya. */
+    fun restore(saved: JsonArray) {
+        history.clear()
+        saved.forEach { el -> if (el is JsonObject) history.add(el) }
+        trim()
+    }
 
     suspend fun ask(cfg: AiConfig, system: String, text: String, onTool: (String) -> Unit): String {
         val mark = history.size

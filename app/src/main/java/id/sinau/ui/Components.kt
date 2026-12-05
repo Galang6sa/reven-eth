@@ -5,9 +5,15 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,17 +30,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.delay
 import java.io.File
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -54,10 +69,16 @@ fun FlatCard(
     padding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var m = modifier.fillMaxWidth().clip(CardShape).background(color)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // Kartu yang bisa diketuk sedikit mengecil saat ditekan (umpan balik fisik).
+    val scale by animateFloatAsState(if (pressed && onClick != null) 0.97f else 1f, spring(stiffness = 600f), label = "kartu")
+    var m = modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }.clip(CardShape).background(color)
     if (border) m = m.border(1.dp, Tok.Line, CardShape)
-    if (onClick != null) m = m.clickable(onClick = onClick)
-    Column(m.padding(padding), content = content)
+    if (onClick != null) m = m.clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
+    CompositionLocalProvider(LocalCardColor provides color) {
+        Column(m.padding(padding), content = content)
+    }
 }
 
 @Composable
@@ -113,8 +134,12 @@ fun PillButton(
 ) {
     val bg = container ?: if (primary) Tok.Ink else Tok.Surface
     val fg = content ?: if (primary) Color.White else Tok.Ink
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f, spring(stiffness = 700f), label = "tombol")
     Row(
-        modifier.clip(CircleShape).background(bg).clickable(onClick = onClick)
+        modifier.graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(bg)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
             .heightIn(min = if (large) 56.dp else 44.dp)
             .padding(horizontal = 20.dp, vertical = if (large) 16.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -276,16 +301,37 @@ fun EmptyNote(text: String) {
     }
 }
 
-/** Momen "puncak" (Peak-End): dibuat jelas dan menyenangkan. */
+/** Momen "puncak" (Peak-End): dibuat jelas dan menyenangkan, ditemani Blek yang senang. */
 @Composable
 fun CelebrateCard(text: String) {
     FlatCard(color = Tok.Green) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Ink, modifier = Modifier.size(26.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(text, style = MaterialTheme.typography.titleMedium)
+            Blek(Pose.Senang, 52.dp)
+            Spacer(Modifier.width(12.dp))
+            Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Ink, modifier = Modifier.size(22.dp))
         }
     }
+}
+
+/** Waktu sekarang yang diperbarui tiap [stepMs] selama composable terlihat. */
+@Composable
+fun rememberTicker(stepMs: Long): Long {
+    var t by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(stepMs) {
+        while (true) {
+            t = System.currentTimeMillis()
+            delay(stepMs)
+        }
+    }
+    return t
+}
+
+/** Hitung mundur yang berdetak tiap detik, mis. "03:12:09". */
+@Composable
+fun LiveCountdown(targetMs: Long, style: TextStyle, color: Color = Tok.Ink, modifier: Modifier = Modifier) {
+    val now = rememberTicker(1_000L)
+    Text(countdownClock(targetMs - now), style = style, color = color, modifier = modifier)
 }
 
 fun shortLeft(from: ZonedDateTime, to: ZonedDateTime): String {
@@ -320,12 +366,15 @@ fun FloatingNav(current: Tab, onSelect: (Tab) -> Unit, onAi: () -> Unit, modifie
                 ) { Icon(Icons.Rounded.AutoAwesome, "Asisten AI", tint = Tok.Ink, modifier = Modifier.size(26.dp)) }
             }
             val sel = tab == current
+            // Pindah tab: latar putih & warna ikon bergeser halus, bukan lompat.
+            val chip by animateColorAsState(if (sel) Tok.Card else Tok.Ink, label = "tab")
+            val tint by animateColorAsState(if (sel) Tok.Ink else Tok.OnInkMuted, label = "ikon")
             Box(
                 Modifier.size(52.dp).clip(CircleShape)
-                    .background(if (sel) Tok.Card else Color.Transparent)
+                    .background(chip)
                     .clickable { onSelect(tab) },
                 contentAlignment = Alignment.Center,
-            ) { Icon(tab.icon, tab.label, tint = if (sel) Tok.Ink else Tok.OnInkMuted) }
+            ) { Icon(tab.icon, tab.label, tint = tint) }
         }
     }
 }

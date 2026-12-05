@@ -1,0 +1,119 @@
+package id.sinau.data
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+
+/**
+ * Cadangan data pribadi (catatan + riwayat chat AI) sebagai satu file JSON.
+ * Data ETHOL tidak ikut: itu bisa ditarik ulang kapan saja.
+ */
+object Backup {
+    private const val VERSION = 1
+
+    suspend fun export(notes: List<Note>, chat: ChatDao): String {
+        val threads = chat.threadList()
+        val root = buildJsonObject {
+            put("app", "Sinau")
+            put("versi", VERSION)
+            put("dibuat", System.currentTimeMillis())
+            putJsonArray("catatan") {
+                notes.forEach { n ->
+                    addJsonObject {
+                        n.courseId?.let { put("courseId", it) }
+                        put("title", n.title)
+                        put("body", n.body)
+                        put("createdAt", n.createdAt)
+                        put("updatedAt", n.updatedAt)
+                    }
+                }
+            }
+            putJsonArray("chat") {
+                threads.forEach { t ->
+                    val msgs = chat.messages(t.id)
+                    addJsonObject {
+                        put("title", t.title)
+                        put("createdAt", t.createdAt)
+                        put("updatedAt", t.updatedAt)
+                        put("context", t.context)
+                        putJsonArray("pesan") {
+                            msgs.forEach { m ->
+                                addJsonObject {
+                                    put("role", m.role)
+                                    put("text", m.text)
+                                    m.proposal?.let { put("proposal", it) }
+                                    put("added", m.added)
+                                    put("createdAt", m.createdAt)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return root.toString()
+    }
+
+    /** Mengembalikan (jumlah catatan, jumlah percakapan) yang dipulihkan. Data lama tidak ditimpa, hanya ditambah. */
+    suspend fun import(text: String, saveNote: suspend (Note) -> Long, chat: ChatDao): Pair<Int, Int> {
+        val root = Json.parseToJsonElement(text).jsonObject
+        require(root.str("app") == "Sinau") { "Bukan file cadangan Sinau." }
+        var notes = 0
+        (root["catatan"] as? JsonArray)?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val now = System.currentTimeMillis()
+            saveNote(
+                Note(
+                    courseId = o.int("courseId"),
+                    title = o.str("title").orEmpty(),
+                    body = o.str("body").orEmpty(),
+                    createdAt = o.long("createdAt") ?: now,
+                    updatedAt = o.long("updatedAt") ?: now,
+                )
+            )
+            notes++
+        }
+        var threads = 0
+        (root["chat"] as? JsonArray)?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val now = System.currentTimeMillis()
+            val id = chat.insertThread(
+                ChatThread(
+                    title = o.str("title") ?: "Percakapan",
+                    createdAt = o.long("createdAt") ?: now,
+                    updatedAt = o.long("updatedAt") ?: now,
+                    context = o.str("context") ?: "[]",
+                )
+            )
+            (o["pesan"] as? JsonArray)?.forEach { mEl ->
+                val m = mEl as? JsonObject ?: return@forEach
+                chat.insertMessage(
+                    ChatMessage(
+                        threadId = id,
+                        role = m.str("role") ?: "assistant",
+                        text = m.str("text").orEmpty(),
+                        proposal = m.str("proposal"),
+                        added = (m["added"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                        createdAt = m.long("createdAt") ?: now,
+                    )
+                )
+            }
+            threads++
+        }
+        return notes to threads
+    }
+
+    private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.int(k: String) = (this[k] as? JsonPrimitive)?.intOrNull
+    private fun JsonObject.long(k: String) = (this[k] as? JsonPrimitive)?.longOrNull
+}

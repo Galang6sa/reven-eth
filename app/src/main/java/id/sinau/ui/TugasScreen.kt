@@ -241,7 +241,9 @@ fun TaskDetailScreen(vm: AppViewModel, nav: Nav, taskId: Int) {
                         Text("Terkumpul ${whenText(at(sub), now)}", style = MaterialTheme.typography.titleMedium)
                     }
                     dl != null && dl > nowMs -> {
-                        Text("${shortLeft(now, at(dl))} lagi", style = MaterialTheme.typography.displayLarge)
+                        // ≤ 3 hari: hitung mundur detik demi detik supaya terasa mendesak.
+                        if (dl - nowMs < 3 * DAY_MS) LiveCountdown(dl, MaterialTheme.typography.displayLarge)
+                        else Text("${shortLeft(now, at(dl))} lagi", style = MaterialTheme.typography.displayLarge)
                         Text("Deadline ${whenText(at(dl), now)}", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
                     }
                     dl != null -> {

@@ -1,3 +1,4 @@
 <resources>
-    <color name="ic_bg">#E8F0FE</color>
+    <!-- Latar ikon app: pink Sinau (sama dengan tombol AI) supaya Blek yang hitam menonjol. -->
+    <color name="ic_bg">#FF9ECB</color>
 </resources>

@@ -21,8 +21,8 @@ android {
         applicationId = "id.sinau"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 7
+        versionName = "0.7"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {
@@ -49,4 +49,6 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    // Ekstraksi teks PDF materi untuk AI (berjalan di HP)
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 }

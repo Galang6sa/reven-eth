@@ -2,6 +2,17 @@ package id.sinau.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -28,6 +39,8 @@ sealed interface Route {
     data object Settings : Route
     data class Ai(val prompt: String?, val nonce: Long = System.nanoTime()) : Route
     data class Editor(val noteId: Long?, val courseId: Int?) : Route
+    data class ExamPage(val id: Int) : Route
+    data object Alarms : Route
 }
 
 class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
@@ -39,6 +52,8 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun settings() = push(Route.Settings)
     fun ai(prompt: String?) = push(Route.Ai(prompt))
     fun editor(noteId: Long?, courseId: Int?) = push(Route.Editor(noteId, courseId))
+    fun exam(id: Int) = push(Route.ExamPage(id))
+    fun alarms() = push(Route.Alarms)
 }
 
 /** Tujuan yang diminta dari luar app (widget, tile, notifikasi). Diisi oleh MainActivity. */
@@ -76,13 +91,18 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
     val expired by vm.expired.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val link by DeepLinks.target.collectAsStateWithLifecycle()
+    val kontrak by vm.kontrakPrompt.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(Unit) { vm.refreshIfStale() }
-    // Selama app terlihat: cek presensi tiap 2 menit (hanya saat ada kuliah berjalan).
+    // Selama app terlihat: tiap 2 menit cek notif ETHOL (kuliah pengganti) dan presensi kuliah yang berjalan.
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) { vm.checkPresensi(); delay(120_000) }
+            while (true) {
+                vm.pollNotifs()
+                vm.checkPresensi()
+                delay(120_000)
+            }
         }
     }
     LaunchedEffect(expired) {
@@ -92,40 +112,97 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
         message?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.message.value = null }
     }
     LaunchedEffect(link) {
-        when (link) {
-            "capture" -> nav.editor(null, vm.currentCourseId())
-            "notif" -> nav.notifs()
-            "ai" -> nav.ai(null)
-            "home", "presensi" -> { stack.clear(); tab = Tab.Beranda; vm.checkPresensi() }
+        val l = link
+        when {
+            l == null -> {}
+            l == "capture" -> nav.editor(null, vm.currentCourseId())
+            l == "notif" -> nav.notifs()
+            l == "ai" -> nav.ai(null)
+            l == "home" || l == "presensi" -> { stack.clear(); tab = Tab.Beranda; vm.checkPresensi() }
+            // Dari tombol "Presensi sekarang" di notifikasi: presensi_now:<courseId>:<key>
+            l.startsWith("presensi_now:") -> {
+                stack.clear(); tab = Tab.Beranda
+                val parts = l.split(':')
+                parts.getOrNull(1)?.toIntOrNull()?.let { id -> vm.submitPresensi(id, parts.getOrNull(2)?.ifBlank { null }) }
+                vm.checkPresensi()
+            }
+            l.startsWith("task:") -> l.substringAfter(':').toIntOrNull()?.let { nav.task(it) }
+            l.startsWith("exam:") -> l.substringAfter(':').toIntOrNull()?.let { nav.exam(it) }
+            l == "alarms" -> nav.alarms()
         }
-        if (link != null) DeepLinks.target.value = null
+        if (l != null) DeepLinks.target.value = null
     }
     BackHandler(enabled = stack.isNotEmpty() && stack.last() !is Route.Editor) { nav.pop() }
 
+    val reduced = rememberReducedMotion()
     Box(Modifier.fillMaxSize().background(Tok.Paper)) {
-        when (val top = stack.lastOrNull()) {
-            null -> {
-                when (tab) {
-                    Tab.Beranda -> HomeScreen(vm, nav) { tab = it }
+        // Layar baru meluncur dari kanan; kembali meluncur dari kiri. Kedalaman tumpukan menentukan arah.
+        AnimatedContent(
+            targetState = stack.lastOrNull() to stack.size,
+            transitionSpec = {
+                if (reduced) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val dir = if (targetState.second > initialState.second) 1 else -1
+                    (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { w -> dir * w / 4 } + fadeIn(tween(220)))
+                        .togetherWith(slideOutHorizontally(tween(300, easing = FastOutSlowInEasing)) { w -> -dir * w / 10 } + fadeOut(tween(160)))
+                        .using(SizeTransform(clip = false))
+                }
+            },
+            label = "layar",
+        ) { (top, _) ->
+            Box(Modifier.fillMaxSize().background(Tok.Paper)) {
+                ShellContent(top, tab, { tab = it }, vm, nav, onLogout, reduced)
+            }
+        }
+        kontrak?.let { p -> KontrakDialog(p, onAgree = { vm.agreeKontrak() }, onDismiss = { vm.dismissKontrak() }) }
+    }
+}
+
+@Composable
+private fun BoxScope.ShellContent(
+    top: Route?,
+    tab: Tab,
+    setTab: (Tab) -> Unit,
+    vm: AppViewModel,
+    nav: Nav,
+    onLogout: () -> Unit,
+    reduced: Boolean,
+) {
+    when (top) {
+        null -> {
+            // Ganti tab: memudar singkat, bilah navigasi tetap diam di tempat.
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                    else fadeIn(tween(220, delayMillis = 60)) togetherWith fadeOut(tween(120))
+                },
+                label = "tab",
+            ) { t ->
+                when (t) {
+                    Tab.Beranda -> HomeScreen(vm, nav, setTab)
                     Tab.Agenda -> AgendaScreen(vm, nav)
                     Tab.Tugas -> TugasScreen(vm, nav)
                     Tab.Materi -> MateriScreen(vm, nav)
                 }
-                FloatingNav(
-                    current = tab,
-                    onSelect = { tab = it },
-                    onAi = { nav.ai(null) },
-                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
-                )
             }
-            is Route.CoursePage -> key(top) { CourseScreen(vm, nav, top.id, top.tab) }
-            is Route.TaskDetail -> key(top) { TaskDetailScreen(vm, nav, top.id) }
-            is Route.Pdf -> key(top) { PdfViewerScreen(top.path, top.title, nav.pop) }
-            Route.Notes -> NotesScreen(vm, nav)
-            Route.Notifs -> NotifScreen(vm, nav)
-            Route.Settings -> SettingsScreen(vm, nav, onLogout)
-            is Route.Ai -> key(top) { AiScreen(vm, nav, top.prompt) }
-            is Route.Editor -> key(top) { NoteEditorScreen(vm, top.noteId, top.courseId, onClose = nav.pop) }
+            FloatingNav(
+                current = tab,
+                onSelect = setTab,
+                onAi = { nav.ai(null) },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
+            )
         }
+        is Route.CoursePage -> key(top) { CourseScreen(vm, nav, top.id, top.tab) }
+        is Route.TaskDetail -> key(top) { TaskDetailScreen(vm, nav, top.id) }
+        is Route.Pdf -> key(top) { PdfViewerScreen(top.path, top.title, nav.pop) }
+        Route.Notes -> NotesScreen(vm, nav)
+        Route.Notifs -> NotifScreen(vm, nav)
+        Route.Settings -> SettingsScreen(vm, nav, onLogout)
+        is Route.Ai -> key(top) { AiScreen(vm, nav, top.prompt) }
+        is Route.Editor -> key(top) { NoteEditorScreen(vm, top.noteId, top.courseId, onClose = nav.pop) }
+        is Route.ExamPage -> key(top) { ExamScreen(vm, nav, top.id) }
+        Route.Alarms -> AlarmScreen(vm, nav)
     }
 }

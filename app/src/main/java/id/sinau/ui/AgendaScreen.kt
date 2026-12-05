@@ -42,6 +42,7 @@ data class AgendaEntry(
     val subtitle: String,
     val courseId: Int?,
     val taskId: Int?,
+    val examId: Int? = null,
 )
 
 fun entriesOn(date: LocalDate, d: AppData): List<AgendaEntry> {
@@ -66,6 +67,7 @@ fun entriesOn(date: LocalDate, d: AppData): List<AgendaEntry> {
         AgendaEntry(
             st, e.end?.let(::at), Kind.Ujian, Tone.Pink,
             (if (e.jenis == 2) "UAS " else "UTS ") + (d.byId[e.courseId]?.nama ?: ""), e.room.orEmpty(), e.courseId, null,
+            examId = e.id,
         )
     }
     return (classes + tasks + exams).sortedBy { it.start }
@@ -101,11 +103,12 @@ fun AgendaScreen(vm: AppViewModel, nav: Nav) {
             )
         }
         if (entries.isEmpty()) {
-            item { EmptyNote("Kosong. Waktu yang pas untuk nyicil tugas atau istirahat.") }
+            item { MascotNote("Kosong. Waktu yang pas untuk nyicil tugas atau istirahat.", Pose.Tidur) }
         } else {
             items(entries) { e ->
                 AgendaRow(e) {
                     when {
+                        e.examId != null -> nav.exam(e.examId)
                         e.taskId != null -> nav.task(e.taskId)
                         e.courseId != null -> nav.course(e.courseId)
                     }
