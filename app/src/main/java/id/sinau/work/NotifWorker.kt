@@ -17,17 +17,25 @@ import androidx.work.*
 import id.sinau.WIB
 import id.sinau.container
 import id.sinau.data.AuthExpired
+import id.sinau.data.Course
 import id.sinau.data.Notif
-import java.time.LocalTime
+import id.sinau.data.Repository
+import id.sinau.data.Task
+import id.sinau.ui.classesOn
+import java.time.Duration
+import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
+/** Tiap ±15 menit: notif ETHOL, pengingat deadline, dan rencana cek presensi untuk kuliah hari ini. */
 class NotifWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val c = applicationContext.container
         if (!c.cookies.hasSession()) return Result.success()
-        if (LocalTime.now(WIB).hour < 6) return Result.success() // jeda malam, kasihan server
+        val now = ZonedDateTime.now(WIB)
         return try {
-            c.repo.checkNotifs().forEach { Notifs.show(applicationContext, it) }
+            if (now.hour >= 6) c.repo.syncNotifs().forEach { Notifs.show(applicationContext, it) }
+            Reminders.run(applicationContext, c.repo, now)
+            PresensiWatch.run(applicationContext, c.repo, now)
             Result.success()
         } catch (e: AuthExpired) {
             Notifs.loginNeeded(applicationContext)
@@ -43,8 +51,63 @@ class NotifWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
                 .build()
-            WorkManager.getInstance(ctx)
-                .enqueueUniquePeriodicWork("ethol-notif", ExistingPeriodicWorkPolicy.KEEP, req)
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("ethol-notif", ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+    }
+}
+
+class PresensiCheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val c = applicationContext.container
+        if (!c.cookies.hasSession()) return Result.success()
+        val id = inputData.getInt("courseId", 0)
+        val course = c.repo.courseList().firstOrNull { it.id == id } ?: return Result.success()
+        runCatching { PresensiWatch.check(applicationContext, c.repo, course) }
+        return Result.success()
+    }
+}
+
+object PresensiWatch {
+    private val offsets = listOf(3L, 8L, 15L, 25L, 40L)
+
+    suspend fun run(ctx: Context, repo: Repository, now: ZonedDateTime) {
+        val courses = repo.courseList().associateBy { it.id }
+        val today = classesOn(now.toLocalDate(), repo.slotList(), courses)
+        val wm = WorkManager.getInstance(ctx)
+        for (cls in today) {
+            if (!now.isBefore(cls.start) && now.isBefore(cls.end)) runCatching { check(ctx, repo, cls.course) }
+            for (m in offsets) {
+                val at = cls.start.plusMinutes(m)
+                if (!at.isAfter(now) || !at.isBefore(cls.end)) continue
+                val req = OneTimeWorkRequestBuilder<PresensiCheckWorker>()
+                    .setInitialDelay(Duration.between(now, at).toMillis(), TimeUnit.MILLISECONDS)
+                    .setInputData(workDataOf("courseId" to cls.course.id))
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .build()
+                wm.enqueueUniqueWork("presensi-${cls.course.id}-${now.toLocalDate()}-$m", ExistingWorkPolicy.KEEP, req)
+            }
+        }
+    }
+
+    suspend fun check(ctx: Context, repo: Repository, course: Course) {
+        val s = repo.presensiStatus(course)
+        if (s.open && !s.attended && s.key != null && repo.firstTime("presensi-${s.key}")) Notifs.presensi(ctx, course)
+    }
+}
+
+object Reminders {
+    private val windows = listOf(1L to "1 jam lagi", 3L to "3 jam lagi", 24L to "kurang dari 24 jam")
+
+    suspend fun run(ctx: Context, repo: Repository, now: ZonedDateTime) {
+        val courses = repo.courseList().associateBy { it.id }
+        val nowMs = now.toInstant().toEpochMilli()
+        for (t in repo.taskList()) {
+            val dl = t.deadline ?: continue
+            if (t.submittedAt != null || dl <= nowMs) continue
+            val hit = windows.firstOrNull { (h, _) -> dl - nowMs <= h * 3_600_000L } ?: continue
+            // Tandai jendela ini & yang lebih longgar sekaligus, supaya tidak muncul beruntun.
+            val fresh = windows.filter { it.first >= hit.first }.map { repo.firstTime("deadline-${t.id}-${it.first}") }.first()
+            if (fresh) Notifs.reminder(ctx, t, courses[t.courseId], hit.second)
         }
     }
 }
@@ -52,6 +115,7 @@ class NotifWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
 object Notifs {
     private const val PRESENSI = "presensi"
     private const val TUGAS = "tugas"
+    private const val PENGINGAT = "pengingat"
     private const val INFO = "info"
     private const val AKUN = "akun"
 
@@ -60,25 +124,26 @@ object Notifs {
         listOf(
             NotificationChannel(PRESENSI, "Presensi dibuka", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(TUGAS, "Tugas & nilai", NotificationManager.IMPORTANCE_DEFAULT),
-            NotificationChannel(INFO, "Info lain (materi, kuis)", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(PENGINGAT, "Pengingat deadline", NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(INFO, "Materi & info lain", NotificationManager.IMPORTANCE_LOW),
             NotificationChannel(AKUN, "Akun", NotificationManager.IMPORTANCE_DEFAULT),
         ).forEach(nm::createNotificationChannel)
     }
 
-    // Jatah notifikasi: hanya presensi & tugas yang "bunyi", sisanya senyap.
+    private fun appIntent(ctx: Context, req: Int): PendingIntent? =
+        ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            ?.let { PendingIntent.getActivity(ctx, req, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
+
     fun show(ctx: Context, n: Notif) {
         val (channel, title) = when (n.code) {
             "PRESENSI-KULIAH" -> PRESENSI to "Presensi dibuka"
             "TUGAS-BARU" -> TUGAS to "Tugas baru"
             "TUGAS-DINILAI" -> TUGAS to "Tugas dinilai"
+            "PENGINGAT-TUGAS" -> return // Sinau punya pengingat sendiri
             "MATERI-BARU" -> INFO to "Materi baru"
-            "PENGINGAT-TUGAS" -> INFO to "Pengingat tugas"
             else -> INFO to "ETHOL"
         }
-        val url = "https://ethol.pens.ac.id/mahasiswa" + (n.urlWeb ?: "/beranda")
-        val tap = PendingIntent.getActivity(
-            ctx, n.id.hashCode(), Intent(Intent.ACTION_VIEW, Uri.parse(url)), PendingIntent.FLAG_IMMUTABLE,
-        )
         post(
             ctx, n.id.hashCode(),
             NotificationCompat.Builder(ctx, channel)
@@ -86,21 +151,50 @@ object Notifs {
                 .setContentTitle(title)
                 .setContentText(n.text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(n.text))
-                .setContentIntent(tap)
+                .setContentIntent(appIntent(ctx, n.id.hashCode()))
+                .setAutoCancel(true),
+        )
+    }
+
+    fun presensi(ctx: Context, course: Course) {
+        val web = PendingIntent.getActivity(
+            ctx, course.id + 7,
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://ethol.pens.ac.id/mahasiswa/matakuliah/${course.id}")),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        post(
+            ctx, course.id,
+            NotificationCompat.Builder(ctx, PRESENSI)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle("Presensi dibuka")
+                .setContentText(course.nama)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(appIntent(ctx, course.id))
+                .addAction(0, "Buka presensi", web)
+                .setAutoCancel(true),
+        )
+    }
+
+    fun reminder(ctx: Context, t: Task, course: Course?, label: String) {
+        post(
+            ctx, 100_000 + t.id,
+            NotificationCompat.Builder(ctx, PENGINGAT)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle("Deadline $label")
+                .setContentText(listOfNotNull(t.title, course?.nama).joinToString(" · "))
+                .setContentIntent(appIntent(ctx, 100_000 + t.id))
                 .setAutoCancel(true),
         )
     }
 
     fun loginNeeded(ctx: Context) {
-        val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
-        val tap = launch?.let { PendingIntent.getActivity(ctx, 1, it, PendingIntent.FLAG_IMMUTABLE) }
         post(
             ctx, 1,
             NotificationCompat.Builder(ctx, AKUN)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("Login ETHOL lagi")
                 .setContentText("Sesi habis. Buka Sinau untuk masuk ulang.")
-                .setContentIntent(tap)
+                .setContentIntent(appIntent(ctx, 1))
                 .setOnlyAlertOnce(true)
                 .setAutoCancel(true),
         )

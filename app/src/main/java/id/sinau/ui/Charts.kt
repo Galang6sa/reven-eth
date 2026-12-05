@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.YearMonth
 
-/** Bar chart vertikal: track pastel + isi membulat. */
 @Composable
 fun BarChart(
     values: List<Float>,
@@ -33,9 +32,9 @@ fun BarChart(
     fill: Color,
     modifier: Modifier = Modifier,
     highlight: Int? = null,
-    highlightFill: Color = Tok.LilacDeep,
+    highlightFill: Color = Tok.Blue,
     track: Color = Tok.CardMuted,
-    height: Dp = 120.dp,
+    height: Dp = 110.dp,
     maxValue: Float? = null,
     valueText: (Float) -> String = { if (it == 0f) "" else it.toInt().toString() },
 ) {
@@ -44,15 +43,15 @@ fun BarChart(
         values.forEachIndexed { i, v ->
             val hi = i == highlight
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(valueText(v), style = MaterialTheme.typography.labelMedium, color = if (hi) Tok.Ink else Tok.Ink2)
+                Text(valueText(v), style = MaterialTheme.typography.labelMedium, color = if (hi) Tok.Ink else Tok.Ink3)
                 Spacer(Modifier.height(4.dp))
                 Box(
-                    Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(14.dp)).background(track),
+                    Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(10.dp)).background(track),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     if (v > 0f) Box(
-                        Modifier.fillMaxWidth().fillMaxHeight((v / max).coerceIn(0.08f, 1f))
-                            .clip(RoundedCornerShape(14.dp)).background(if (hi) highlightFill else fill)
+                        Modifier.fillMaxWidth().fillMaxHeight((v / max).coerceIn(0.06f, 1f))
+                            .clip(RoundedCornerShape(10.dp)).background(if (hi) highlightFill else fill)
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -70,8 +69,8 @@ fun RingChart(
     fraction: Float,
     fill: Color,
     track: Color,
-    diameter: Dp = 96.dp,
-    stroke: Dp = 12.dp,
+    diameter: Dp = 88.dp,
+    stroke: Dp = 10.dp,
     center: @Composable () -> Unit = {},
 ) {
     Box(Modifier.size(diameter), contentAlignment = Alignment.Center) {
@@ -88,7 +87,7 @@ fun RingChart(
 }
 
 @Composable
-fun HBar(fraction: Float, fill: Color, track: Color, modifier: Modifier = Modifier, height: Dp = 10.dp) {
+fun HBar(fraction: Float, fill: Color, track: Color, modifier: Modifier = Modifier, height: Dp = 8.dp) {
     Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(track)) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).clip(CircleShape).background(fill))
     }
@@ -96,16 +95,17 @@ fun HBar(fraction: Float, fill: Color, track: Color, modifier: Modifier = Modifi
 
 fun loadColor(n: Int): Color = when {
     n <= 0 -> Tok.CardMuted
-    n <= 2 -> Tok.Sky
-    n <= 4 -> Tok.MintDeep
-    else -> Tok.BlushDeep
+    n <= 2 -> Tok.BlueSoft
+    n <= 4 -> Tok.BlueMid
+    else -> Tok.Blue
 }
 
-/** Kalender heatmap ala referensi "Activity": warna = seberapa padat harinya. */
+/** Heatmap satu skala biru (padat = biru tua) + titik pink untuk hari dengan deadline/ujian. */
 @Composable
 fun HeatmapCalendar(
     month: YearMonth,
     load: Map<LocalDate, Int>,
+    marks: Set<LocalDate>,
     selected: LocalDate,
     today: LocalDate,
     onSelect: (LocalDate) -> Unit,
@@ -127,16 +127,21 @@ fun HeatmapCalendar(
                     val day = week.getOrNull(i)
                     Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.Center) {
                         if (day != null) {
+                            val n = load[day] ?: 0
                             Box(
-                                Modifier.fillMaxSize().clip(CircleShape).background(loadColor(load[day] ?: 0))
+                                Modifier.fillMaxSize().clip(CircleShape).background(loadColor(n))
                                     .then(if (day == selected) Modifier.border(2.dp, Tok.Ink, CircleShape) else Modifier)
                                     .clickable { onSelect(day) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    "${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = Tok.Ink,
-                                    fontWeight = if (day == today) FontWeight.Bold else FontWeight.Normal,
-                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        "${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge,
+                                        color = if (n >= 5) Color.White else Tok.Ink,
+                                        fontWeight = if (day == today) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                    if (day in marks) Box(Modifier.size(5.dp).clip(CircleShape).background(Tok.Pink))
+                                }
                             }
                         }
                     }
@@ -144,13 +149,18 @@ fun HeatmapCalendar(
             }
         }
         Spacer(Modifier.height(2.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("Sepi" to 0, "Ringan" to 1, "Sedang" to 3, "Padat" to 5).forEach { (label, n) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(10.dp).clip(CircleShape).background(loadColor(n)))
                     Spacer(Modifier.width(4.dp))
                     Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
                 }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Tok.Pink))
+                Spacer(Modifier.width(4.dp))
+                Text("Deadline", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
             }
         }
     }

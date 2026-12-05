@@ -23,7 +23,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import id.sinau.data.Course
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
@@ -32,48 +31,48 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 
 enum class AgendaMode { Week, Month }
-enum class Kind(val label: String) { Kuliah("Kuliah"), Deadline("Deadline"), Ujian("Ujian") }
+enum class Kind(val label: String) { Kuliah("Kuliah"), Deadline("Deadline"), Terkumpul("Terkumpul"), Ujian("Ujian") }
 
 data class AgendaEntry(
     val start: ZonedDateTime,
     val end: ZonedDateTime?,
     val kind: Kind,
+    val tone: Tone,
     val title: String,
     val subtitle: String,
-    val course: Course?,
+    val courseId: Int?,
+    val taskId: Int?,
 )
 
-/** Satu timeline gabungan: kuliah + deadline + ujian pada tanggal tertentu. */
 fun entriesOn(date: LocalDate, d: AppData): List<AgendaEntry> {
     val classes = classesOn(date, d.slots, d.byId).map {
         AgendaEntry(
-            it.start, it.end, Kind.Kuliah, it.course.nama,
-            listOfNotNull(it.slot.room, it.course.dosen).joinToString(" · "), it.course,
+            it.start, it.end, Kind.Kuliah, Tone.Blue, it.course.nama,
+            listOfNotNull(it.slot.room, it.course.dosen).joinToString(" · "), it.course.id, null,
         )
     }
     val tasks = d.tasks.mapNotNull { t ->
         val dl = t.deadline?.let(::at) ?: return@mapNotNull null
         if (dl.toLocalDate() != date) return@mapNotNull null
-        val c = d.byId[t.courseId]
+        val done = t.submittedAt != null
         AgendaEntry(
-            dl, null, Kind.Deadline, t.title,
-            listOfNotNull(c?.nama, if (t.submittedAt != null) "sudah dikumpulkan" else null).joinToString(" · "), c,
+            dl, null, if (done) Kind.Terkumpul else Kind.Deadline, if (done) Tone.Green else Tone.Pink,
+            t.title, d.byId[t.courseId]?.nama.orEmpty(), t.courseId, t.id,
         )
     }
     val exams = d.exams.mapNotNull { e ->
         val st = e.start?.let(::at) ?: return@mapNotNull null
         if (st.toLocalDate() != date) return@mapNotNull null
-        val c = d.byId[e.courseId]
         AgendaEntry(
-            st, e.end?.let(::at), Kind.Ujian,
-            (if (e.jenis == 2) "UAS " else "UTS ") + (c?.nama ?: ""), e.room.orEmpty(), c,
+            st, e.end?.let(::at), Kind.Ujian, Tone.Pink,
+            (if (e.jenis == 2) "UAS " else "UTS ") + (d.byId[e.courseId]?.nama ?: ""), e.room.orEmpty(), e.courseId, null,
         )
     }
     return (classes + tasks + exams).sortedBy { it.start }
 }
 
 @Composable
-fun AgendaScreen(vm: AppViewModel) {
+fun AgendaScreen(vm: AppViewModel, nav: Nav) {
     val d by vm.data.collectAsStateWithLifecycle()
     val now by vm.now.collectAsStateWithLifecycle()
     val today = now.toLocalDate()
@@ -83,9 +82,9 @@ fun AgendaScreen(vm: AppViewModel) {
     val entries = remember(d, selected) { entriesOn(selected, d) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(Tok.Paper).statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item { ScreenTitle("Agenda", "${dayName(selected)}, ${dateLabel(selected)}") }
         item { Segmented(listOf(AgendaMode.Week to "Minggu", AgendaMode.Month to "Bulan"), mode) { mode = it } }
@@ -104,7 +103,14 @@ fun AgendaScreen(vm: AppViewModel) {
         if (entries.isEmpty()) {
             item { EmptyNote("Kosong. Waktu yang pas untuk nyicil tugas atau istirahat.") }
         } else {
-            items(entries) { AgendaRow(it) }
+            items(entries) { e ->
+                AgendaRow(e) {
+                    when {
+                        e.taskId != null -> nav.task(e.taskId)
+                        e.courseId != null -> nav.course(e.courseId)
+                    }
+                }
+            }
         }
     }
 }
@@ -115,12 +121,12 @@ private fun WeekStrip(selected: LocalDate, today: LocalDate, d: AppData, onSelec
     val busy = remember(d, monday) { (0..6).map { entriesOn(monday.plusDays(it.toLong()), d).isNotEmpty() } }
     FlatCard(padding = PaddingValues(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Minggu lalu", { onSelect(selected.minusWeeks(1)) }, bg = Tok.CardMuted)
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Minggu lalu", { onSelect(selected.minusWeeks(1)) })
             Text(
                 "${dateLabel(monday)} – ${dateLabel(monday.plusDays(6))}",
                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
             )
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Minggu depan", { onSelect(selected.plusWeeks(1)) }, bg = Tok.CardMuted)
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Minggu depan", { onSelect(selected.plusWeeks(1)) })
         }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -128,18 +134,22 @@ private fun WeekStrip(selected: LocalDate, today: LocalDate, d: AppData, onSelec
                 val day = monday.plusDays(i.toLong())
                 val sel = day == selected
                 Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
-                        .background(if (sel) Tok.LilacDeep else Color.Transparent)
+                    Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                        .background(if (sel) Tok.Blue else Color.Transparent)
                         .clickable { onSelect(day) }.padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(dayName(day, short = true), style = MaterialTheme.typography.labelMedium, color = if (sel) Tok.Ink else Tok.Ink3)
+                    Text(dayName(day, short = true), style = MaterialTheme.typography.labelMedium, color = if (sel) Color.White else Tok.Ink3)
                     Text(
                         "${day.dayOfMonth}", style = MaterialTheme.typography.titleMedium,
+                        color = if (sel) Color.White else Tok.Ink,
                         fontWeight = if (day == today) FontWeight.Bold else FontWeight.Normal,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Box(Modifier.size(5.dp).clip(CircleShape).background(if (busy[i]) Tok.Ink else Color.Transparent))
+                    Box(
+                        Modifier.size(5.dp).clip(CircleShape)
+                            .background(if (!busy[i]) Color.Transparent else if (sel) Color.White else Tok.Blue)
+                    )
                 }
             }
         }
@@ -155,42 +165,45 @@ private fun MonthCard(
     onMonth: (YearMonth) -> Unit,
     onSelect: (LocalDate) -> Unit,
 ) {
-    val load = remember(d, month) {
-        (1..month.lengthOfMonth()).associate { month.atDay(it) to entriesOn(month.atDay(it), d).size }
+    val perDay = remember(d, month) {
+        (1..month.lengthOfMonth()).associate { month.atDay(it) to entriesOn(month.atDay(it), d) }
+    }
+    val load = remember(perDay) { perDay.mapValues { it.value.size } }
+    val marks = remember(perDay) {
+        perDay.filterValues { list -> list.any { it.kind == Kind.Deadline || it.kind == Kind.Ujian } }.keys
     }
     FlatCard(padding = PaddingValues(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Bulan lalu", { onMonth(month.minusMonths(1)) }, bg = Tok.CardMuted)
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Bulan lalu", { onMonth(month.minusMonths(1)) })
             Text(
                 month.format(DateTimeFormatter.ofPattern("MMMM yyyy", idLocale)),
                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
             )
-            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Bulan depan", { onMonth(month.plusMonths(1)) }, bg = Tok.CardMuted)
+            CircleIconButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Bulan depan", { onMonth(month.plusMonths(1)) })
         }
         Spacer(Modifier.height(12.dp))
-        HeatmapCalendar(month, load, selected, today, onSelect)
+        HeatmapCalendar(month, load, marks, selected, today, onSelect)
     }
 }
 
 @Composable
-private fun AgendaRow(e: AgendaEntry) {
-    val cc = courseColor(e.course?.colorIndex ?: 0)
+private fun AgendaRow(e: AgendaEntry, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Column(Modifier.width(56.dp).padding(top = 14.dp)) {
+        Column(Modifier.width(52.dp).padding(top = 14.dp)) {
             Text(e.start.format(hm), style = MaterialTheme.typography.labelLarge)
             e.end?.let { Text(it.format(hm), style = MaterialTheme.typography.labelMedium, color = Tok.Ink3) }
         }
-        FlatCard(Modifier.weight(1f), color = cc.soft, padding = PaddingValues(14.dp)) {
-            val tagBg = when (e.kind) {
-                Kind.Kuliah -> cc.deep
-                Kind.Deadline -> Tok.ButterDeep
-                Kind.Ujian -> Tok.BlushDeep
-            }
-            Tag(e.kind.label, tagBg, Tok.Ink)
-            Spacer(Modifier.height(6.dp))
-            Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (e.subtitle.isNotBlank()) {
-                Text(e.subtitle, style = MaterialTheme.typography.bodyMedium, color = cc.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        FlatCard(Modifier.weight(1f), onClick = onClick, padding = PaddingValues(0.dp)) {
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                Box(Modifier.width(4.dp).fillMaxHeight().background(e.tone.strong))
+                Column(Modifier.padding(14.dp)) {
+                    StatusChip(e.kind.label, e.tone)
+                    Spacer(Modifier.height(6.dp))
+                    Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (e.subtitle.isNotBlank()) {
+                        Text(e.subtitle, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }

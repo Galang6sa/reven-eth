@@ -11,171 +11,129 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import id.sinau.data.Course
-import id.sinau.data.Exam
+import id.sinau.data.PresensiStatus
+import id.sinau.data.Session
 import id.sinau.data.Task
-import java.time.DayOfWeek
-import java.time.Duration
 import java.time.ZonedDateTime
-import java.time.temporal.TemporalAdjusters
 
-private data class TaskItem(val task: Task, val course: Course?)
-private data class ExamItem(val exam: Exam, val course: Course?)
-private data class TodayState(
-    val brief: AnnotatedString,
-    val next: ClassItem?,
-    val ongoing: Boolean,
-    val pending: List<TaskItem>,
-    val exams: List<ExamItem>,
-    val attendance: Attendance,
-    val week: List<Float>,
-    val todayIndex: Int,
-)
-
-private val weekLabels = listOf("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
-
-private fun buildToday(d: AppData, now: ZonedDateTime, name: String): TodayState {
-    val nowMs = now.toInstant().toEpochMilli()
-    val (next, ongoing) = nextClass(d.slots, d.byId, now)
-    val leftToday = classesOn(now.toLocalDate(), d.slots, d.byId).count { it.end.isAfter(now) }
-    val pending = d.tasks.filter { it.submittedAt == null && (it.deadline ?: 0L) > nowMs }
-        .sortedBy { it.deadline }.map { TaskItem(it, d.byId[it.courseId]) }
-    val exams = d.exams.filter { (it.end ?: it.start ?: 0L) > nowMs }
-        .sortedBy { it.start }.take(6).map { ExamItem(it, d.byId[it.courseId]) }
-    val monday = now.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    val week = (0..6).map { loadOn(monday.plusDays(it.toLong()), d).toFloat() }
-
-    val strong = SpanStyle(color = Tok.Ink)
-    val brief = buildAnnotatedString {
-        append("Hai, ")
-        withStyle(strong) { append(name.substringBefore(' ').ifBlank { "kamu" }) }
-        append("! ")
-        when {
-            next != null && ongoing -> {
-                append("Sekarang ")
-                withStyle(strong) { append(next.course.nama) }
-                append(" sampai ${next.end.format(hm)}")
-                next.slot.room?.let { append(" di "); withStyle(strong) { append(it) } }
-                append(". ")
-            }
-            next != null && leftToday > 0 -> {
-                append("Masih ada $leftToday kuliah hari ini, mulai ")
-                withStyle(strong) { append(next.course.nama) }
-                append(" jam ${next.start.format(hm)}")
-                next.slot.room?.let { append(" di "); withStyle(strong) { append(it) } }
-                append(". ")
-            }
-            else -> append("Hari ini tidak ada kuliah lagi. ")
-        }
-        val first = pending.firstOrNull()
-        if (first == null) {
-            append("Semua tugas sudah dikumpulkan. ")
-        } else {
-            append("${pending.size} tugas belum dikumpulkan, terdekat ")
-            withStyle(strong) { append(first.task.title) }
-            append(" ${whenText(at(first.task.deadline!!), now)}. ")
-        }
-        exams.firstOrNull()?.let { e ->
-            val s = e.exam.start
-            if (s != null && s - nowMs < 7L * 24 * 3_600_000) {
-                append(if (e.exam.jenis == 2) "UAS berikutnya " else "UTS berikutnya ")
-                withStyle(strong) { append(whenText(at(s), now)) }
-                append(": ${e.course?.nama ?: "-"}.")
-            }
-        }
-    }
-    return TodayState(brief, next, ongoing, pending, exams, attendanceOf(d.sessions), week, now.dayOfWeek.value - 1)
-}
+private const val HOUR = 3_600_000L
+private const val DAY = 24 * HOUR
 
 @Composable
-fun TodayScreen(vm: AppViewModel) {
+fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
+    val ctx = LocalContext.current
     val d by vm.data.collectAsStateWithLifecycle()
     val now by vm.now.collectAsStateWithLifecycle()
     val syncing by vm.syncing.collectAsStateWithLifecycle()
-    val message by vm.message.collectAsStateWithLifecycle()
     val lastSync by vm.lastSync.collectAsStateWithLifecycle()
-    val s = remember(d, now) { buildToday(d, now, vm.userName) }
+    val presensi by vm.presensi.collectAsStateWithLifecycle()
+    val notifs by vm.notifs.collectAsStateWithLifecycle()
+    val materi by vm.materi.collectAsStateWithLifecycle()
+    val nowMs = now.toInstant().toEpochMilli()
+
+    val current = remember(d, now) {
+        classesOn(now.toLocalDate(), d.slots, d.byId)
+            .firstOrNull { !now.isBefore(it.start.minusMinutes(5)) && now.isBefore(it.end) }
+    }
+    val next = remember(d, now) { nextClass(d.slots, d.byId, now).first }
+    val dueSoon = remember(d, now) {
+        d.tasks.filter { it.submittedAt == null && (it.deadline ?: 0L) in (nowMs + 1)..(nowMs + 3 * DAY) }
+            .sortedBy { it.deadline }
+    }
+    val missed = remember(d, now) {
+        d.sessions.filter { !it.attended && it.time in (nowMs - 7 * DAY)..(nowMs - 2 * HOUR) }
+            .sortedByDescending { it.time }
+    }
+    val unread = notifs.count { it.unread }
+    val newMateri = remember(materi) { latestMateri(materi, 3) }
+    val exams = remember(d, now) { d.exams.filter { (it.end ?: it.start ?: 0L) > nowMs }.sortedBy { it.start }.take(3) }
+    val att = attendanceOf(d.sessions)
+    val status = when {
+        syncing -> "menyinkronkan…"
+        lastSync == 0L -> "belum disinkron"
+        else -> "disinkron ${agoText(lastSync, now)}"
+    }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(Tok.Paper).statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { Header(now, syncing, lastSync) { vm.refresh() } }
-        message?.let { m -> item { Tag(m, Tok.Blush, Tok.Ink) } }
-        item { SetupCard() }
-        item { BriefCard(s.brief) }
-        s.next?.let { n -> item { NextClassCard(n, s.ongoing, now) } }
-        item { StatsRow(s, now) }
-        item { WeekLoadCard(s) }
-        item { SectionTitle("Belum dikumpulkan", s.pending.size.takeIf { it > 0 }?.toString()) }
         item {
-            if (s.pending.isEmpty()) EmptyNote("Tidak ada tugas yang menunggu.")
-            else TaskStack(s.pending, now)
-        }
-        if (s.exams.isNotEmpty()) {
-            item { SectionTitle("Ujian terdekat") }
-            items(s.exams, key = { it.exam.id }) { ExamRow(it, now) }
-        }
-    }
-}
-
-@Composable
-private fun Header(now: ZonedDateTime, syncing: Boolean, lastSync: Long, onRefresh: () -> Unit) {
-    Column(Modifier.padding(top = 8.dp)) {
-        Row(verticalAlignment = Alignment.Top) {
-            Text("Hari ini", style = MaterialTheme.typography.displayLarge, modifier = Modifier.weight(1f))
-            Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(top = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(Tok.Alert))
-                    Spacer(Modifier.width(6.dp))
-                    Text(dateLabel(now.toLocalDate()), style = MaterialTheme.typography.titleMedium)
-                }
-                Text(dayName(now.toLocalDate()), style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3)
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val label = when {
-                syncing -> "Menyinkronkan…"
-                lastSync == 0L -> "Belum disinkron"
-                else -> "Disinkron ${agoText(lastSync, now)}"
-            }
-            Text(label, style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
-            if (syncing) {
+            ScreenTitle("Beranda", "${dayName(now.toLocalDate())}, ${dateLabel(now.toLocalDate())} · $status") {
+                CircleIconButton(Icons.Rounded.Edit, "Catatan", { nav.notes() })
                 Spacer(Modifier.width(8.dp))
-                CircularProgressIndicator(Modifier.size(14.dp), color = Tok.Ink, strokeWidth = 2.dp)
-            } else {
-                IconButton(onClick = onRefresh, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Refresh, "Sinkron ulang", tint = Tok.Ink2, modifier = Modifier.size(18.dp))
+                if (syncing) {
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = Tok.Blue, strokeWidth = 2.dp)
+                    }
+                } else {
+                    CircleIconButton(Icons.Rounded.Refresh, "Sinkron ulang", { vm.refresh() })
+                }
+            }
+        }
+        item { SetupCard() }
+        if (current != null) {
+            item { PresensiCard(current, presensi?.takeIf { it.courseId == current.course.id }, now) }
+        } else if (next != null) {
+            item { NextClassCard(next, now) { nav.course(next.course.id) } }
+        }
+        item { SectionTitle("Perlu tindakan") }
+        item { ActionList(dueSoon, missed, unread, d, now, nav, onTab) }
+        if (newMateri.isNotEmpty()) {
+            item { SectionTitle("Materi baru", action = "Semua") { onTab(Tab.Materi) } }
+            item {
+                ListCard {
+                    newMateri.forEachIndexed { i, m ->
+                        if (i > 0) RowDivider()
+                        FileRow(m.title, d.byId[m.courseId]?.nama, m.url, "materi/${m.courseId}", vm, nav)
+                    }
+                }
+            }
+        }
+        if (att.total > 0) item { AttendanceCard(d, att) }
+        if (exams.isNotEmpty()) {
+            item { SectionTitle("Ujian terdekat") }
+            item {
+                ListCard {
+                    exams.forEachIndexed { i, e ->
+                        if (i > 0) RowDivider()
+                        val st = e.start?.let(::at)
+                        ListRow(
+                            title = (if (e.jenis == 2) "UAS " else "UTS ") + (d.byId[e.courseId]?.nama ?: ""),
+                            subtitle = listOfNotNull(
+                                st?.let { "${dayName(it.toLocalDate(), true)} ${dateLabel(it.toLocalDate())} ${it.format(hm)}" },
+                                e.room,
+                            ).joinToString(" · "),
+                            onClick = e.url?.let { u -> { openUrl(ctx, u) } },
+                            trailing = { st?.let { StatusChip(shortLeft(now, it), Tone.Pink) } },
+                        )
+                    }
                 }
             }
         }
@@ -183,163 +141,150 @@ private fun Header(now: ZonedDateTime, syncing: Boolean, lastSync: Long, onRefre
 }
 
 @Composable
-private fun BriefCard(text: AnnotatedString) {
-    FlatCard(color = Tok.Lilac, padding = PaddingValues(22.dp)) {
-        Text(text, style = MaterialTheme.typography.headlineSmall, color = Tok.Ink2)
-        Spacer(Modifier.height(14.dp))
-        Text("Dirangkum dari jadwal, tugas & ujian ETHOL", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
-    }
-}
-
-@Composable
-private fun NextClassCard(n: ClassItem, ongoing: Boolean, now: ZonedDateTime) {
+private fun PresensiCard(cls: ClassItem, s: PresensiStatus?, now: ZonedDateTime) {
     val ctx = LocalContext.current
-    val cc = courseColor(n.course.colorIndex)
-    FlatCard(color = cc.soft, onClick = { openUrl(ctx, "https://ethol.pens.ac.id/mahasiswa/matakuliah/${n.course.id}") }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Tag(if (ongoing) "Sedang berlangsung" else "Kuliah berikutnya", cc.deep, Tok.Ink)
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (ongoing) "selesai ${countdown(now, n.end)}" else countdown(now, n.start),
-                style = MaterialTheme.typography.labelLarge, color = cc.ink,
+    val time = "${cls.start.format(hm)}–${cls.end.format(hm)}" + (cls.slot.room?.let { " · $it" } ?: "")
+    when {
+        s != null && s.open && !s.attended -> FlatCard(color = Tok.Green) {
+            Text("Presensi dibuka", style = MaterialTheme.typography.labelLarge, color = Color.White)
+            Spacer(Modifier.height(4.dp))
+            Text(cls.course.nama, style = MaterialTheme.typography.headlineSmall, color = Color.White)
+            Text(time, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Spacer(Modifier.height(14.dp))
+            PillButton(
+                "Presensi di ETHOL",
+                onClick = { openUrl(ctx, "https://ethol.pens.ac.id/mahasiswa/matakuliah/${cls.course.id}") },
+                container = Color.White, content = Tok.GreenInk,
             )
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(n.course.nama, style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(2.dp))
-        Text(
-            "${dayLabel(n.start, now)} · ${n.start.format(hm)}–${n.end.format(hm)}",
-            style = MaterialTheme.typography.bodyLarge, color = cc.ink,
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            n.slot.room?.let { Tag(it, Tok.Card, cc.ink) }
-            Tag(n.course.dosen, Tok.Card, cc.ink, Modifier.weight(1f, fill = false))
-        }
-    }
-}
-
-@Composable
-private fun StatsRow(s: TodayState, now: ZonedDateTime) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        FlatCard(Modifier.weight(1f).fillMaxHeight(), color = Tok.Mint) {
-            Text("Kehadiran", style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(10.dp))
-            val pct = s.attendance.pct
-            RingChart((pct ?: 0) / 100f, Tok.MintDeep, Tok.Card, diameter = 84.dp, stroke = 10.dp) {
-                Text(pct?.let { "$it%" } ?: "–", style = MaterialTheme.typography.titleMedium)
-            }
             Spacer(Modifier.height(8.dp))
             Text(
-                if (s.attendance.total == 0) "Belum ada data" else "${s.attendance.attended}/${s.attendance.total} sesi",
-                style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+                "Setelah presensi, kembali ke sini. Status dicek otomatis.",
+                style = MaterialTheme.typography.labelMedium, color = Color.White,
             )
         }
-        FlatCard(Modifier.weight(1f).fillMaxHeight(), color = Tok.Butter) {
-            Text("Tugas aktif", style = MaterialTheme.typography.labelLarge)
+        s != null && s.attended -> FlatCard(color = Tok.GreenSoft) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Green)
+                Spacer(Modifier.width(8.dp))
+                Text("Presensi tercatat", style = MaterialTheme.typography.titleMedium, color = Tok.GreenInk)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("${cls.course.nama} · $time", style = MaterialTheme.typography.bodyMedium, color = Tok.GreenInk)
+        }
+        else -> FlatCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusChip("Sedang kuliah", Tone.Blue)
+                Spacer(Modifier.weight(1f))
+                Text("selesai ${countdown(now, cls.end)}", style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
+            }
             Spacer(Modifier.height(10.dp))
-            Text("${s.pending.size}", style = MaterialTheme.typography.displayLarge)
-            Spacer(Modifier.weight(1f))
-            Text(
-                s.pending.firstOrNull()?.let { "Terdekat ${whenText(at(it.task.deadline!!), now)}" } ?: "Semua beres",
-                style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
-            )
+            Text(cls.course.nama, style = MaterialTheme.typography.titleLarge)
+            Text(time, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3)
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(Tok.Blue))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Menunggu dosen membuka presensi · dicek otomatis",
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.BlueInk,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun WeekLoadCard(s: TodayState) {
+private fun NextClassCard(n: ClassItem, now: ZonedDateTime, onClick: () -> Unit) {
+    FlatCard(onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StatusChip("Kuliah berikutnya", Tone.Blue)
+            Spacer(Modifier.weight(1f))
+            Text(countdown(now, n.start), style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(n.course.nama, style = MaterialTheme.typography.titleLarge)
+        Text(
+            "${dayLabel(n.start, now)} · ${n.start.format(hm)}–${n.end.format(hm)}" + (n.slot.room?.let { " · $it" } ?: ""),
+            style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+        )
+        Text(n.course.dosen, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun ActionList(
+    dueSoon: List<Task>,
+    missed: List<Session>,
+    unread: Int,
+    d: AppData,
+    now: ZonedDateTime,
+    nav: Nav,
+    onTab: (Tab) -> Unit,
+) {
+    if (dueSoon.isEmpty() && missed.isEmpty() && unread == 0) {
+        FlatCard(color = Tok.GreenSoft) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Green)
+                Spacer(Modifier.width(8.dp))
+                Text("Tidak ada yang mendesak.", style = MaterialTheme.typography.bodyLarge, color = Tok.GreenInk)
+            }
+        }
+        return
+    }
+    ListCard {
+        var n = 0
+        dueSoon.forEach { t ->
+            if (n++ > 0) RowDivider()
+            ListRow(
+                t.title, d.byId[t.courseId]?.nama, onClick = { nav.task(t.id) },
+                trailing = { StatusChip(shortLeft(now, at(t.deadline ?: 0L)), Tone.Pink) },
+            )
+        }
+        missed.forEach { s ->
+            if (n++ > 0) RowDivider()
+            val t = at(s.time)
+            ListRow(
+                "Presensi tidak tercatat",
+                "${d.byId[s.courseId]?.nama ?: "-"} · ${dayName(t.toLocalDate(), true)} ${dateLabel(t.toLocalDate())} ${t.format(hm)}",
+                onClick = { nav.course(s.courseId, CourseTab.Presensi) },
+                trailing = { StatusChip("Cek", Tone.Pink) },
+            )
+        }
+        if (unread > 0) {
+            if (n++ > 0) RowDivider()
+            ListRow("$unread notifikasi belum dibaca", null, onClick = { onTab(Tab.Notif) }, trailing = { StatusChip("Buka", Tone.Blue) })
+        }
+    }
+}
+
+@Composable
+private fun AttendanceCard(d: AppData, att: Attendance) {
     FlatCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Beban minggu ini", style = MaterialTheme.typography.titleMedium)
-                Text("kuliah + deadline + ujian per hari", style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
-            }
-            Tag("total ${s.week.sum().toInt()}", Tok.Lilac, Tok.Ink)
-        }
-        Spacer(Modifier.height(14.dp))
-        BarChart(
-            values = s.week, labels = weekLabels, fill = Tok.SkyDeep,
-            highlight = s.todayIndex, highlightFill = Tok.LilacDeep, height = 110.dp,
-        )
-    }
-}
-
-@Composable
-private fun TaskStack(list: List<TaskItem>, now: ZonedDateTime) {
-    val ctx = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy((-18).dp)) {
-        list.forEachIndexed { i, item ->
-            val cc = courseColor(item.course?.colorIndex ?: 0)
-            val deadline = at(item.task.deadline ?: 0L)
-            val urgent = Duration.between(now, deadline).toHours() < 24
-            FlatCard(
-                color = cc.soft,
-                padding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = if (i == list.lastIndex) 18.dp else 36.dp),
-                onClick = { openUrl(ctx, "https://ethol.pens.ac.id/mahasiswa/matakuliah/${item.task.courseId}/tugas") },
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            item.course?.nama ?: "Mata kuliah", style = MaterialTheme.typography.labelMedium,
-                            color = cc.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            item.task.title, style = MaterialTheme.typography.titleMedium,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (urgent) {
-                                Box(Modifier.size(7.dp).clip(CircleShape).background(Tok.Alert))
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                "${whenText(deadline, now)} · ${countdown(now, deadline)}",
-                                style = MaterialTheme.typography.bodyMedium, color = cc.ink,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Box(Modifier.size(26.dp).border(1.5.dp, cc.ink, CircleShape))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExamRow(e: ExamItem, now: ZonedDateTime) {
-    val ctx = LocalContext.current
-    val cc = courseColor(e.course?.colorIndex ?: 0)
-    val start = e.exam.start?.let { at(it) }
-    FlatCard(padding = PaddingValues(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(
-                Modifier.size(64.dp).clip(RoundedCornerShape(18.dp)).background(cc.deep),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(start?.dayOfMonth?.toString() ?: "–", style = MaterialTheme.typography.titleLarge)
-                Text(start?.let { dayName(it.toLocalDate(), short = true) }.orEmpty(), style = MaterialTheme.typography.labelMedium)
+            val pct = att.pct ?: 0
+            RingChart(pct / 100f, if (pct < MIN_ATTENDANCE) Tok.Pink else Tok.Green, Tok.CardMuted, diameter = 72.dp, stroke = 9.dp) {
+                Text("$pct%", style = MaterialTheme.typography.titleMedium)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (e.exam.jenis == 2) "UAS" else "UTS", style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
-                Text(
-                    e.course?.nama ?: "-", style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    listOfNotNull(start?.format(hm), e.exam.room, start?.let { countdown(now, it) }).joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
-                )
+                Text("Kehadiran", style = MaterialTheme.typography.titleMedium)
+                Text("Hadir ${att.attended} dari ${att.total} sesi", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink3)
             }
-            e.exam.url?.let { url ->
-                Spacer(Modifier.width(8.dp))
-                PillButton("Buka", onClick = { openUrl(ctx, url) })
+        }
+        Spacer(Modifier.height(12.dp))
+        d.courses.forEach { c ->
+            val a = attendanceOf(d.sessionsByCourse[c.id].orEmpty())
+            val pct = a.pct
+            if (pct != null) {
+                Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        c.nama, style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(120.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    HBar(pct / 100f, if (pct < MIN_ATTENDANCE) Tok.Pink else Tok.Green, Tok.CardMuted, Modifier.weight(1f))
+                    Text("$pct%", style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.End, modifier = Modifier.width(44.dp))
+                }
             }
         }
     }
@@ -364,16 +309,16 @@ private fun SetupCard() {
     }
     if (notifOk && batteryOk) return
 
-    FlatCard(color = Tok.Peach) {
-        Text("Biar notifikasi tidak telat", style = MaterialTheme.typography.titleMedium)
+    FlatCard {
+        Text("Biar presensi & deadline tidak terlewat", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(4.dp))
         Text("ColorOS sering menghentikan app di latar. Izinkan ini:", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!notifOk) PillButton("Notifikasi", icon = Icons.Outlined.Notifications, onClick = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!notifOk) PillButton("Izinkan notifikasi", icon = Icons.Outlined.Notifications, onClick = {
                 if (Build.VERSION.SDK_INT >= 33) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
             })
-            if (!batteryOk) PillButton("Baterai", icon = Icons.Outlined.BatteryChargingFull, dark = false, onClick = {
+            if (!batteryOk) PillButton("Atur baterai", icon = Icons.Outlined.BatteryChargingFull, primary = false, onClick = {
                 runCatching {
                     ctx.startActivity(
                         Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))
@@ -384,7 +329,7 @@ private fun SetupCard() {
         Spacer(Modifier.height(10.dp))
         Text(
             "Lalu di Setelan → Baterai → pengaturan per aplikasi → Sinau: izinkan aktivitas latar belakang & mulai otomatis.",
-            style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+            style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
         )
     }
 }

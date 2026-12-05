@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.MaterialTheme
@@ -30,49 +31,36 @@ import id.sinau.data.Note
 import java.time.ZonedDateTime
 
 @Composable
-fun BrainScreen(vm: AppViewModel, onOpen: (Long) -> Unit) {
+fun NotesScreen(vm: AppViewModel, nav: Nav) {
     val notes by vm.notes.collectAsStateWithLifecycle()
     val d by vm.data.collectAsStateWithLifecycle()
     val now by vm.now.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf<Int?>(null) }
-    val used = remember(notes, d) { d.courses.filter { c -> notes.any { it.courseId == c.id } } }
-    val shown = remember(notes, query, filter) {
-        notes.filter { n ->
-            (filter == null || n.courseId == filter) &&
-                (query.isBlank() || n.title.contains(query, true) || n.body.contains(query, true))
-        }
+    val shown = remember(notes, query) {
+        if (query.isBlank()) notes
+        else notes.filter { it.title.contains(query, ignoreCase = true) || it.body.contains(query, ignoreCase = true) }
     }
-
     LazyColumn(
-        modifier = Modifier.fillMaxSize().background(Tok.Paper).statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { ScreenTitle("Brain", "${notes.size} catatan") }
-        item { SearchField(query, { query = it }, "Cari catatan…") }
-        if (used.isNotEmpty()) item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ChoiceChip("Semua", filter == null) { filter = null }
-                used.forEach { c -> ChoiceChip(c.nama, filter == c.id, courseColor(c.colorIndex).deep) { filter = c.id } }
+        item { CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", nav.pop) }
+        item {
+            ScreenTitle("Catatan", "${notes.size} catatan") {
+                PillButton("Baru", onClick = { nav.editor(null, vm.currentCourseId()) }, icon = Icons.Rounded.Add)
             }
         }
+        item { SearchField(query, { query = it }, "Cari catatan…") }
         if (shown.isEmpty()) {
             item {
-                FlatCard(color = Tok.Lilac) {
-                    Text(
-                        if (notes.isEmpty()) "Mulai tangkap pikiranmu" else "Tidak ada yang cocok",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Ketuk tombol + kuning di bawah. Saat jam kuliah, catatan otomatis ditandai ke matkul yang sedang berlangsung.",
-                        style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
-                    )
-                }
+                EmptyNote(
+                    if (notes.isEmpty()) "Belum ada catatan. Saat jam kuliah, catatan baru otomatis ditandai ke matkul yang sedang berlangsung."
+                    else "Tidak ada yang cocok."
+                )
             }
         } else {
-            items(shown, key = { it.id }) { n -> NoteCard(n, d, now) { onOpen(n.id) } }
+            items(shown, key = { it.id }) { n -> NoteCard(n, d, now) { nav.editor(n.id, null) } }
         }
     }
 }
@@ -80,14 +68,13 @@ fun BrainScreen(vm: AppViewModel, onOpen: (Long) -> Unit) {
 @Composable
 fun NoteCard(n: Note, d: AppData, now: ZonedDateTime, onClick: () -> Unit) {
     val course = n.courseId?.let { d.byId[it] }
-    val cc = course?.let { courseColor(it.colorIndex) }
-    FlatCard(color = cc?.soft ?: Tok.Lilac, onClick = onClick) {
+    FlatCard(onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Tag(course?.nama ?: "Umum", cc?.deep ?: Tok.LilacDeep, Tok.Ink, Modifier.weight(1f, fill = false))
+            StatusChip(course?.nama ?: "Umum", if (course != null) Tone.Blue else Tone.Neutral, Modifier.weight(1f, fill = false))
             Spacer(Modifier.weight(1f))
             Text(agoText(n.updatedAt, now), style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         val firstLine = n.body.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
         val title = n.title.ifBlank { firstLine }.ifBlank { "Tanpa judul" }
         Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -127,16 +114,12 @@ fun NoteEditorScreen(vm: AppViewModel, noteId: Long?, initialCourse: Int?, onClo
     }
     BackHandler(onBack = saveAndClose)
 
-    val cc = courseId?.let { id -> d.byId[id]?.let { courseColor(it.colorIndex) } }
-    Column(
-        Modifier.fillMaxSize().background(cc?.soft ?: Tok.Lilac)
-            .statusBarsPadding().navigationBarsPadding().imePadding()
-    ) {
+    Column(Modifier.fillMaxSize().background(Tok.Card).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Simpan dan kembali", saveAndClose)
             Spacer(Modifier.weight(1f))
             if (existing != null) {
-                CircleIconButton(Icons.Rounded.Delete, "Hapus catatan", { vm.deleteNote(existing.id); onClose() })
+                CircleIconButton(Icons.Rounded.Delete, "Hapus catatan", { vm.deleteNote(existing.id); onClose() }, tint = Tok.Pink)
                 Spacer(Modifier.width(8.dp))
             }
             PillButton("Simpan", onClick = saveAndClose, icon = Icons.Rounded.Check)
@@ -146,12 +129,12 @@ fun NoteEditorScreen(vm: AppViewModel, noteId: Long?, initialCourse: Int?, onClo
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ChoiceChip("Umum", courseId == null) { courseId = null }
-            d.courses.forEach { c -> ChoiceChip(c.nama, courseId == c.id, courseColor(c.colorIndex).deep) { courseId = c.id } }
+            d.courses.forEach { c -> ChoiceChip(c.nama, courseId == c.id) { courseId = c.id } }
         }
         if (existing == null && initialCourse != null && courseId == initialCourse) {
             Text(
                 "Otomatis ditandai ke kuliah yang sedang berlangsung",
-                style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+                style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
                 modifier = Modifier.padding(start = 20.dp, top = 8.dp),
             )
         }
@@ -176,7 +159,7 @@ private fun PlainField(
 ) {
     BasicTextField(
         value = value, onValueChange = onChange, modifier = modifier,
-        textStyle = style.copy(color = Tok.Ink), cursorBrush = SolidColor(Tok.Ink),
+        textStyle = style.copy(color = Tok.Ink), cursorBrush = SolidColor(Tok.Blue),
         decorationBox = { inner ->
             Box {
                 if (value.isEmpty()) Text(placeholder, style = style, color = Tok.Ink3)
