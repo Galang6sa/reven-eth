@@ -21,8 +21,8 @@ android {
         applicationId = "id.sinau"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8"
+        versionCode = 9
+        versionName = "0.9"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {

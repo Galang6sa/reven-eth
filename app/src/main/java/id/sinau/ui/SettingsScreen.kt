@@ -272,7 +272,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Blek(Pose.Normal, 52.dp)
+                    Blek(Pose.Normal, 68.dp)
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -321,7 +321,7 @@ fun SettingsScreen(vm: AppViewModel, nav: Nav, onLogout: () -> Unit) {
         }
         item {
             Text(
-                "Sinau v0.8 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
+                "Sinau v0.9 · bukan aplikasi resmi PENS", style = MaterialTheme.typography.labelMedium,
                 color = Tok.Ink3, modifier = Modifier.padding(start = 4.dp),
             )
         }

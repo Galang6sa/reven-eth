@@ -48,6 +48,17 @@ import kotlin.random.Random
 val LocalScreenStart = staticCompositionLocalOf { 0L }
 
 /**
+ * true hanya untuk elemen yang tampil saat layar baru dibuka. Elemen yang tersusun ulang karena
+ * di-scroll keluar-masuk TIDAK dianimasikan lagi (supaya scroll tetap ringan).
+ */
+@Composable
+fun rememberEntrance(): Boolean {
+    val reduced = rememberReducedMotion()
+    val start = LocalScreenStart.current
+    return remember { !reduced && SystemClock.uptimeMillis() - start < 700 }
+}
+
+/**
  * Muncul sambil naik sedikit dan memudar, bergantian menurut [index].
  * Hanya untuk elemen yang tampil saat layar baru dibuka; elemen yang muncul karena digulir tidak dianimasikan.
  */
@@ -84,11 +95,11 @@ fun CountUpText(
     prefix: String = "",
     suffix: String = "",
 ) {
-    val reduced = rememberReducedMotion()
-    val anim = remember { Animatable(if (reduced) value.toFloat() else 0f) }
+    val entrance = rememberEntrance()
+    val anim = remember { Animatable(if (entrance) 0f else value.toFloat()) }
     LaunchedEffect(value) {
-        if (reduced) anim.snapTo(value.toFloat())
-        else anim.animateTo(value.toFloat(), tween(750, easing = FastOutSlowInEasing))
+        if (entrance) anim.animateTo(value.toFloat(), tween(750, easing = FastOutSlowInEasing))
+        else anim.snapTo(value.toFloat())
     }
     Text("$prefix${anim.value.roundToInt()}$suffix", style = style, color = color, modifier = modifier)
 }

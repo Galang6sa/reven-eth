@@ -144,7 +144,7 @@ fun ExamScreen(vm: AppViewModel, nav: Nav, examId: Int) {
                 Spacer(Modifier.height(8.dp))
                 when {
                     p != null && p.attended -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Blek(Pose.Hadir, 48.dp)
+                        Blek(Pose.Hadir, 64.dp)
                         Spacer(Modifier.width(10.dp))
                         Text("Presensi tercatat.", style = MaterialTheme.typography.bodyLarge)
                     }

@@ -4,6 +4,8 @@ import id.sinau.WIB
 import id.sinau.data.Course
 import id.sinau.data.Session
 import id.sinau.data.Slot
+import id.sinau.data.ScheduleChange
+import id.sinau.data.Planner
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -63,15 +65,55 @@ fun agoText(ms: Long, now: ZonedDateTime): String {
     }
 }
 
-data class ClassItem(val course: Course, val slot: Slot, val start: ZonedDateTime, val end: ZonedDateTime)
+/** [change] terisi kalau kuliah ini hasil perubahan jadwal minggu itu (pindah/tambahan). */
+data class ClassItem(
+    val course: Course,
+    val slot: Slot,
+    val start: ZonedDateTime,
+    val end: ZonedDateTime,
+    val change: ScheduleChange? = null,
+)
 
-fun classesOn(date: LocalDate, slots: List<Slot>, byId: Map<Int, Course>): List<ClassItem> =
-    slots.filter { it.day == date.dayOfWeek.value }.mapNotNull { s ->
+private fun parseClock(s: String?): LocalTime? = s?.let { runCatching { LocalTime.parse(it.trim().take(5)) }.getOrNull() }
+
+/**
+ * Kuliah pada [date]: jadwal tetap ETHOL, lalu diterapkan perubahan per tanggal ([changes]):
+ * batal/pindah menghapus kuliah asal, pindah/tambah menambah kuliah di tanggal tujuan.
+ */
+fun classesOn(
+    date: LocalDate,
+    slots: List<Slot>,
+    byId: Map<Int, Course>,
+    changes: List<ScheduleChange> = Planner.state.value.changes,
+): List<ClassItem> {
+    val ds = date.toString()
+    val base = slots.filter { it.day == date.dayOfWeek.value }.mapNotNull { s ->
         val c = byId[s.courseId] ?: return@mapNotNull null
-        val st = runCatching { LocalTime.parse(s.start) }.getOrNull() ?: return@mapNotNull null
-        val en = runCatching { LocalTime.parse(s.end) }.getOrNull() ?: st.plusMinutes(100)
+        val st = parseClock(s.start) ?: return@mapNotNull null
+        val en = parseClock(s.end) ?: st.plusMinutes(100)
         ClassItem(c, s, date.atTime(st).atZone(WIB), date.atTime(en).atZone(WIB))
-    }.sortedBy { it.start }
+    }
+    if (changes.isEmpty()) return base.sortedBy { it.start }
+    val removed = changes.filter { (it.kind == "pindah" || it.kind == "batal") && it.date == ds }
+    val kept = base.filterNot { ci ->
+        removed.any { ch -> ch.courseId == ci.course.id && (ch.fromStart == null || ch.fromStart.take(5) == ci.slot.start.take(5)) }
+    }
+    val added = changes.filter { (it.kind == "pindah" && (it.newDate ?: it.date) == ds) || (it.kind == "tambah" && it.date == ds) }
+        .mapNotNull { ch ->
+            val c = byId[ch.courseId] ?: return@mapNotNull null
+            val orig = slots.firstOrNull { it.courseId == ch.courseId && (ch.fromStart == null || it.start.take(5) == ch.fromStart.take(5)) }
+            val st = parseClock(ch.newStart) ?: parseClock(orig?.start) ?: return@mapNotNull null
+            val origLen = orig?.let { o ->
+                val a = parseClock(o.start)
+                val b = parseClock(o.end)
+                if (a != null && b != null) Duration.between(a, b).toMinutes() else null
+            } ?: 100L
+            val en = parseClock(ch.newEnd) ?: st.plusMinutes(origLen)
+            val slot = Slot(ch.courseId, date.dayOfWeek.value, st.toString(), en.toString(), ch.room ?: orig?.room)
+            ClassItem(c, slot, date.atTime(st).atZone(WIB), date.atTime(en).atZone(WIB), ch)
+        }
+    return (kept + added).sortedBy { it.start }
+}
 
 fun nextClass(slots: List<Slot>, byId: Map<Int, Course>, now: ZonedDateTime): Pair<ClassItem?, Boolean> {
     for (d in 0L..7L) {

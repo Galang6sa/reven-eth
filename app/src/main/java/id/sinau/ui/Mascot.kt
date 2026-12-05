@@ -119,6 +119,13 @@ fun rememberReducedMotion(): Boolean {
     }
 }
 
+/** Berapa kali gerakan pose diputar sebelum Blek diam. */
+private fun cyclesOf(p: Pose): Float = when (p) {
+    Pose.Senang, Pose.Hadir -> 2f
+    Pose.Panik, Pose.Alarm -> 2f
+    else -> 1f
+}
+
 private fun periodOf(p: Pose) = when (p) {
     Pose.Senang, Pose.Hadir -> 1_100
     Pose.Panik -> 1_400
@@ -151,33 +158,27 @@ fun Blek(
         bg == chosen.color -> plain
         else -> chosen
     }
-    val moving = animate && !rememberReducedMotion()
+    // Hanya bergerak saat layar baru dibuka (bukan setiap kali muncul lagi karena di-scroll).
+    val moving = animate && rememberEntrance()
+    val cycles = cyclesOf(pose)
 
-    val phase = if (moving) {
-        val inf = rememberInfiniteTransition(label = "blek")
-        inf.animateFloat(
-            0f, 1f, infiniteRepeatable(tween(periodOf(pose), easing = LinearEasing), RepeatMode.Restart), label = "fase",
-        )
-    } else remember { mutableFloatStateOf(0f) }
-
+    // Gerak pose diputar beberapa kali saat Blek muncul/berganti pose, lalu diam (tidak berulang terus,
+    // supaya HP tidak terus menggambar ulang). Kedip sekali di tengah gerakan.
+    val run = remember(pose) { Animatable(if (moving) 0f else cycles) }
+    LaunchedEffect(pose, moving) {
+        if (moving) run.animateTo(cycles, tween((periodOf(pose) * cycles).toInt(), easing = LinearEasing))
+        else run.snapTo(cycles)
+    }
     val enter = remember(pose) { Animatable(if (moving) 0.86f else 1f) }
     LaunchedEffect(pose, moving) { if (moving) enter.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 320f)) }
-
-    var blink by remember { mutableStateOf(false) }
-    if (moving && pose.eyes != null) {
-        LaunchedEffect(pose) {
-            while (true) {
-                delay(Random.nextLong(2_400, 4_800))
-                blink = true
-                delay(130)
-                blink = false
-            }
-        }
-    }
+    // derivedStateOf: Blek hanya digambar ulang saat kedip mulai/selesai, bukan tiap frame.
+    val blink by remember(pose, moving) { derivedStateOf { moving && pose.eyes != null && run.value in 0.45f..0.52f } }
 
     Box(
         modifier.size(size).graphicsLayer {
-            val p = phase.value
+            val r = run.value
+            val active = r < cycles
+            val p = if (active) r - r.toInt() else 0f
             val w = this.size.width
             val s = enter.value
             var dx = 0f
@@ -185,7 +186,7 @@ fun Blek(
             var rot = 0f
             var sx = 1f
             var sy = 1f
-            when (pose) {
+            if (active) when (pose) {
                 Pose.Normal, Pose.Baca -> dy = -0.018f * sin(2 * PI * p).toFloat()
                 Pose.Senang, Pose.Hadir -> {
                     val h = abs(sin(PI * p)).toFloat()
@@ -235,7 +236,7 @@ fun Blek(
 fun MascotNote(text: String, pose: Pose = Pose.Tidur, color: Color = Tok.Surface) {
     FlatCard(color = color) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Blek(pose, 64.dp)
+            Blek(pose, 84.dp)
             Spacer(Modifier.width(14.dp))
             Text(text, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2, modifier = Modifier.weight(1f))
         }

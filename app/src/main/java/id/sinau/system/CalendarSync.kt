@@ -11,6 +11,7 @@ import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Reminders
 import androidx.core.content.ContextCompat
+import id.sinau.data.Planner
 import id.sinau.WIB
 import id.sinau.ai.StudyBlock
 import id.sinau.ui.AppData
@@ -90,27 +91,50 @@ object CalendarSync {
         )
         val now = ZonedDateTime.now(WIB)
         val nowMs = now.toInstant().toEpochMilli()
-        val rows = mutableListOf<ContentValues>()
+        // (acara, pengingat menit sebelum mulai) — pengingat memakai notifikasi + getar app Kalender HP.
+        val rows = mutableListOf<Pair<ContentValues, Int>>()
         for (i in 0L until 28L) {
             classesOn(now.toLocalDate().plusDays(i), d.slots, d.byId).forEach { c ->
+                val changed = c.change?.let { ch -> " (jadwal diubah" + (ch.note?.let { n -> ": $n" } ?: "") + ")" }.orEmpty()
                 rows += event(
-                    cal, c.course.nama, c.start.toInstant().toEpochMilli(), c.end.toInstant().toEpochMilli(),
+                    cal, c.course.nama + changed, c.start.toInstant().toEpochMilli(), c.end.toInstant().toEpochMilli(),
                     c.slot.room, "Kuliah · ${c.course.dosen}\n$AUTO",
-                )
+                ) to 10
             }
         }
         d.exams.forEach { e ->
             val s = e.start ?: return@forEach
             if (s <= nowMs) return@forEach
             val name = d.byId[e.courseId]?.nama ?: "Ujian"
-            rows += event(cal, (if (e.jenis == 2) "UAS " else "UTS ") + name, s, e.end ?: (s + 100 * 60_000L), e.room, "Ujian\n$AUTO")
+            rows += event(cal, (if (e.jenis == 2) "UAS " else "UTS ") + name, s, e.end ?: (s + 100 * 60_000L), e.room, "Ujian\n$AUTO") to 60
         }
         d.tasks.forEach { t ->
             val dl = t.deadline ?: return@forEach
             if (t.submittedAt != null || dl <= nowMs) return@forEach
-            rows += event(cal, "Deadline: ${t.title}", dl - 30 * 60_000L, dl, null, "${d.byId[t.courseId]?.nama.orEmpty()}\n$AUTO")
+            rows += event(cal, "Deadline: ${t.title}", dl - 30 * 60_000L, dl, null, "${d.byId[t.courseId]?.nama.orEmpty()}\n$AUTO") to 60
         }
-        val n = if (rows.isEmpty()) 0 else cr.bulkInsert(asSyncAdapter(Events.CONTENT_URI), rows.toTypedArray())
+        Planner.state.value.todos.forEach { t ->
+            val due = t.due ?: return@forEach
+            if (t.done || due <= nowMs) return@forEach
+            rows += event(cal, "To-do: ${t.title}", due - 30 * 60_000L, due, null, "${t.note.orEmpty()}\n$AUTO") to 30
+        }
+        var n = 0
+        rows.forEach { (values, minutes) ->
+            values.put(Events.HAS_ALARM, 1)
+            val uri = runCatching { cr.insert(asSyncAdapter(Events.CONTENT_URI), values) }.getOrNull() ?: return@forEach
+            n++
+            val id = uri.lastPathSegment?.toLongOrNull() ?: return@forEach
+            runCatching {
+                cr.insert(
+                    CalendarContract.Reminders.CONTENT_URI,
+                    ContentValues().apply {
+                        put(CalendarContract.Reminders.EVENT_ID, id)
+                        put(CalendarContract.Reminders.MINUTES, minutes)
+                        put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+                    },
+                )
+            }
+        }
         prefs(ctx).edit().putLong("last", System.currentTimeMillis()).apply()
         n
     }

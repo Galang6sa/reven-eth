@@ -63,7 +63,7 @@ fun PenggantiCard(vm: AppViewModel, course: Course, key: String?) {
                 Text(course.nama, style = MaterialTheme.typography.headlineSmall)
                 Text("Kemungkinan kuliah pengganti", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
             }
-            Blek(Pose.Panik, 64.dp)
+            Blek(Pose.Panik, 80.dp)
         }
         Spacer(Modifier.height(16.dp))
         PresensiButton(vm, course, key)

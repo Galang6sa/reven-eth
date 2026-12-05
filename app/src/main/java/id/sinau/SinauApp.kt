@@ -1,5 +1,6 @@
 package id.sinau
 
+import id.sinau.data.Planner
 import android.app.Application
 import android.content.Context
 import id.sinau.data.CookieStore
@@ -19,6 +20,7 @@ class SinauApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Planner.init(this)
         container = AppContainer(this)
         Notifs.createChannels(this)
         Alarms.createChannel(this)

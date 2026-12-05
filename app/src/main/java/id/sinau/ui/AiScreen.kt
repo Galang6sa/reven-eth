@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.sinau.ai.ChatMsg
+import id.sinau.ai.SourceRef
 import id.sinau.ai.StudyBlock
 import id.sinau.data.ChatThread
 import java.time.ZonedDateTime
@@ -55,6 +57,7 @@ fun AiScreen(vm: AppViewModel, nav: Nav, initialPrompt: String?) {
     val threads by vm.threads.collectAsStateWithLifecycle()
     val currentId by vm.threadId.collectAsStateWithLifecycle()
     val now by vm.now.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
     var input by rememberSaveable { mutableStateOf("") }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -115,10 +118,19 @@ fun AiScreen(vm: AppViewModel, nav: Nav, initialPrompt: String?) {
                         onSetup = { nav.settings() }, onPick = { vm.sendAi(it) }, onResume = { vm.openThread(it) },
                     )
                 }
-                itemsIndexed(chat) { i, m -> Bubble(m) { vm.acceptBlocks(i) } }
+                itemsIndexed(chat) { i, m ->
+                    Bubble(
+                        m, last = i == chat.lastIndex && status == null,
+                        onAccept = { vm.acceptBlocks(i) },
+                        onDecide = { a, ok -> vm.decideAction(i, a, ok) },
+                        onApproveAll = { vm.approveAll(i) },
+                        onSource = { r -> openSource(ctx, vm, nav, r) },
+                        onSuggest = { s -> vm.sendAi(s) },
+                    )
+                }
                 status?.let { s -> item { Thinking(s) } }
             }
-            InputBar(input, { input = it }, enabled = status == null) {
+            Composer(vm, input, { input = it }, enabled = status == null) {
                 vm.sendAi(input)
                 input = ""
             }
@@ -187,9 +199,25 @@ private fun Intro(
 }
 
 @Composable
-private fun Bubble(m: ChatMsg, onAccept: () -> Unit) {
+private fun Bubble(
+    m: ChatMsg,
+    last: Boolean,
+    onAccept: () -> Unit,
+    onDecide: (Int, Boolean) -> Unit,
+    onApproveAll: () -> Unit,
+    onSource: (SourceRef) -> Unit,
+    onSuggest: (String) -> Unit,
+) {
     val mine = m.role == "user"
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+    val ex = m.extras
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (ex.images.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { ex.images.forEach { p -> Thumb(p, 96) } }
+        }
         val shape = if (mine) RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp) else RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp)
         SelectionContainer {
             Text(
@@ -199,10 +227,11 @@ private fun Bubble(m: ChatMsg, onAccept: () -> Unit) {
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
-        m.proposal?.let { blocks ->
-            Spacer(Modifier.height(8.dp))
-            ProposalCard(blocks, m.added, onAccept)
-        }
+        // Usulan blok belajar format lama (chat dari versi sebelumnya).
+        if (ex.actions.isEmpty()) m.proposal?.let { blocks -> ProposalCard(blocks, m.added, onAccept) }
+        if (ex.actions.isNotEmpty()) ActionCards(ex.actions, onDecide, onApproveAll)
+        SourceChips(ex.sources, if (mine) "Disebut" else "Sumber", onSource)
+        if (!mine && last) SuggestionChips(ex.suggestions, onSuggest)
     }
 }
 
@@ -234,7 +263,7 @@ private fun Thinking(text: String) {
         Modifier.clip(RoundedCornerShape(22.dp)).background(Tok.Surface).padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Blek(Pose.Mikir, 36.dp)
+        Blek(Pose.Mikir, 44.dp)
         Spacer(Modifier.width(8.dp))
         CircularProgressIndicator(Modifier.size(16.dp), color = Tok.Ink, strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))

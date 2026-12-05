@@ -57,6 +57,8 @@ class Nav(private val push: (Route) -> Unit, val pop: () -> Unit) {
     fun exam(id: Int) = push(Route.ExamPage(id))
     fun alarms() = push(Route.Alarms)
     fun kehadiran() = push(Route.Kehadiran)
+    /** Buka tab/tujuan lewat jalur deep link yang sama dengan notifikasi & widget ("tugas", "agenda", "materi", "home"). */
+    fun open(target: String) { DeepLinks.target.value = target }
 }
 
 /** Tujuan yang diminta dari luar app (widget, tile, notifikasi). Diisi oleh MainActivity. */
@@ -122,6 +124,10 @@ private fun MainShell(onSessionExpired: () -> Unit, onLogout: () -> Unit) {
             l == "notif" -> nav.notifs()
             l == "ai" -> nav.ai(null)
             l == "home" || l == "presensi" -> { stack.clear(); tab = Tab.Beranda; vm.checkPresensi() }
+            l == "tugas" -> { stack.clear(); tab = Tab.Tugas }
+            l.startsWith("course:") -> l.substringAfter(':').toIntOrNull()?.let { nav.course(it) }
+            l == "agenda" -> { stack.clear(); tab = Tab.Agenda }
+            l == "materi" -> { stack.clear(); tab = Tab.Materi }
             // Dari tombol "Presensi sekarang" di notifikasi: presensi_now:<courseId>:<key>
             l.startsWith("presensi_now:") -> {
                 stack.clear(); tab = Tab.Beranda

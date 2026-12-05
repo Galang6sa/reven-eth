@@ -202,6 +202,15 @@ object Alarms {
             )
         }
         customList(ctx).filter { it.enabled }.forEach { c -> out += customOccurrences(c, now) }
+        // To-do yang diminta pakai alarm: berbunyi saat tenggatnya (dikurangi jeda deadline).
+        id.sinau.data.Planner.state.value.todos.filter { it.alarm && !it.done }.forEach { t ->
+            val due = t.due ?: return@forEach
+            out += PlannedAlarm(
+                "todo-${t.id}", due - a.deadlineLead * 60_000L, "To-do: ${t.title}",
+                listOfNotNull(t.courseId?.let { d.byId[it]?.nama }, "tenggat ${at(due).format(hm)}").joinToString(" · "),
+                "deadline", "tugas",
+            )
+        }
         val skip = skipped(ctx)
         return out.filter { it.at in (nowMs + 5_000)..until && it.key !in skip }
             .distinctBy { it.key }.sortedBy { it.at }.take(48)
@@ -279,6 +288,9 @@ object Alarms {
     suspend fun reschedule(ctx: Context) {
         val d = ctx.container.repo.snapshot()
         apply(ctx, plan(ctx, d))
+        runCatching { QuietMode.reschedule(ctx, d) }
+        runCatching { Weekly.schedule(ctx) }
+        runCatching { NextWidget.refresh(ctx) }
     }
 
     fun rescheduleAsync(ctx: Context) {
@@ -300,13 +312,26 @@ object Alarms {
 
     // ---------- Bunyi ----------
 
+    /** Kanal notifikasi alarm SENYAP: suara & getar diputar sendiri oleh [AlarmRingService]. */
+    const val RING_CHANNEL = "alarm_ring_v2"
+
     fun createChannel(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(RING_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(RING_CHANNEL, "Alarm berbunyi", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Layar alarm yang sedang berbunyi (suara & getar diatur di Sinau → Alarm)"
+                    setSound(null, null)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+            )
+        }
         if (nm.getNotificationChannel(CHANNEL) != null) return
         val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        val ch = NotificationChannel(CHANNEL, "Alarm", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Alarm kuliah, deadline, ujian, dan alarm buatanmu"
+        val ch = NotificationChannel(CHANNEL, "Alarm (cadangan)", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Dipakai bila layanan alarm tidak bisa dimulai"
             setSound(
                 sound,
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
@@ -321,9 +346,39 @@ object Alarms {
 
     fun notifId(key: String) = 700_000 + (key.hashCode() and 0xFFFFF)
 
-    @SuppressLint("MissingPermission")
-    fun ring(ctx: Context, key: String, title: String, text: String, kind: String, target: String) {
-        createChannel(ctx)
+    // ---------- Pilihan bunyi ----------
+
+    fun vibrateOnly(ctx: Context) = prefs(ctx).getBoolean("getar", false)
+    fun setVibrateOnly(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("getar", v).apply()
+    fun useClockApp(ctx: Context) = prefs(ctx).getBoolean("jamhp", false)
+    fun setUseClockApp(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("jamhp", v).apply()
+
+    /** Volume alarm HP (0 = alarm tidak akan terdengar). */
+    fun alarmVolume(ctx: Context): Int =
+        runCatching { ctx.getSystemService(android.media.AudioManager::class.java).getStreamVolume(android.media.AudioManager.STREAM_ALARM) }.getOrDefault(1)
+
+    /**
+     * Pasang alarm yang sama di app Jam bawaan HP (cadangan kalau HP mematikan Sinau di latar).
+     * Sekali: hanya untuk waktu ≤ 24 jam lagi (app Jam memasang jam itu pada kemunculan berikutnya).
+     * Rutin: [days] = 1 (Senin) .. 7 (Minggu).
+     */
+    fun setInClockApp(ctx: Context, label: String, hour: Int, minute: Int, days: Set<Int> = emptySet()): Boolean {
+        val i = Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+            .putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+            .putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+            .putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Sinau" }.take(60))
+            .putExtra(android.provider.AlarmClock.EXTRA_VIBRATE, true)
+            .putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (days.isNotEmpty()) {
+            // java.util.Calendar: Minggu = 1, Senin = 2, ...
+            val cal = ArrayList(days.map { d -> if (d == 7) java.util.Calendar.SUNDAY else d + 1 })
+            i.putExtra(android.provider.AlarmClock.EXTRA_DAYS, cal)
+        }
+        return runCatching { ctx.startActivity(i) }.isSuccess
+    }
+
+    fun buildRing(ctx: Context, key: String, title: String, text: String, kind: String, target: String, channel: String): Notification {
         val id = notifId(key)
         fun extras(i: Intent) = i.putExtra("key", key).putExtra("title", title).putExtra("text", text)
             .putExtra("kind", kind).putExtra("target", target).putExtra("notifId", id)
@@ -339,7 +394,7 @@ object Alarms {
             ctx, id + 2, extras(Intent(ctx, AlarmActionReceiver::class.java).setAction(ACTION_DISMISS)),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val n = NotificationCompat.Builder(ctx, CHANNEL)
+        return NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat_blek)
             .setContentTitle(title)
             .setContentText(text)
@@ -353,15 +408,28 @@ object Alarms {
             .addAction(0, "Matikan", dismiss)
             .setTimeoutAfter(10 * 60_000L)
             .build()
+    }
+
+    /** Bunyikan alarm lewat [AlarmRingService]; kalau sistem menolak, pakai notifikasi bersuara sebagai cadangan. */
+    @SuppressLint("MissingPermission")
+    fun ring(ctx: Context, key: String, title: String, text: String, kind: String, target: String) {
+        createChannel(ctx)
+        val svc = Intent(ctx, AlarmRingService::class.java)
+            .putExtra("key", key).putExtra("title", title).putExtra("text", text)
+            .putExtra("kind", kind).putExtra("target", target)
+        val started = runCatching { ContextCompat.startForegroundService(ctx, svc) }.isSuccess
+        if (started) return
+        val n = buildRing(ctx, key, title, text, kind, target, CHANNEL)
         // Bunyi diulang terus sampai notifikasi ditutup (seperti alarm jam).
         n.flags = n.flags or Notification.FLAG_INSISTENT
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
-        NotificationManagerCompat.from(ctx).notify(id, n)
+        NotificationManagerCompat.from(ctx).notify(notifId(key), n)
     }
 
     fun stop(ctx: Context, notifId: Int) {
+        runCatching { ctx.stopService(Intent(ctx, AlarmRingService::class.java)) }
         NotificationManagerCompat.from(ctx).cancel(notifId)
     }
 

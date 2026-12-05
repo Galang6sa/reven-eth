@@ -3,6 +3,8 @@ package id.sinau.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -87,10 +89,10 @@ fun RingChart(
     center: @Composable () -> Unit = {},
 ) {
     // Cincin terisi dari 0 saat pertama tampil, lalu bergeser halus kalau angkanya berubah.
-    val reduced = rememberReducedMotion()
-    val anim = remember { Animatable(if (reduced) fraction else 0f) }
+    val entrance = rememberEntrance()
+    val anim = remember { Animatable(if (entrance) 0f else fraction) }
     LaunchedEffect(fraction) {
-        if (reduced) anim.snapTo(fraction) else anim.animateTo(fraction, tween(900, easing = FastOutSlowInEasing))
+        if (entrance) anim.animateTo(fraction, tween(900, easing = FastOutSlowInEasing)) else anim.snapTo(fraction)
     }
     Box(Modifier.size(diameter), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -107,10 +109,10 @@ fun RingChart(
 
 @Composable
 fun HBar(fraction: Float, fill: Color, track: Color, modifier: Modifier = Modifier, height: Dp = 12.dp) {
-    val reduced = rememberReducedMotion()
-    val anim = remember { Animatable(if (reduced) fraction else 0f) }
+    val entrance = rememberEntrance()
+    val anim = remember { Animatable(if (entrance) 0f else fraction) }
     LaunchedEffect(fraction) {
-        if (reduced) anim.snapTo(fraction) else anim.animateTo(fraction, tween(800, easing = FastOutSlowInEasing))
+        if (entrance) anim.animateTo(fraction, tween(800, easing = FastOutSlowInEasing)) else anim.snapTo(fraction)
     }
     Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(track)) {
         val w = anim.value.coerceIn(0f, 1f)
@@ -142,7 +144,10 @@ fun loadColor(n: Int): Color = when {
 
 @Composable
 fun LoadLegend(extra: (@Composable () -> Unit)? = null) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
         listOf("Sepi" to 0, "Ringan" to 1, "Sedang" to 3, "Padat" to 5).forEach { (label, n) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(loadColor(n)))
@@ -183,7 +188,13 @@ fun HeatmapCalendar(
                         if (day != null) {
                             Box(
                                 Modifier.fillMaxSize().clip(CircleShape).background(loadColor(load[day] ?: 0))
-                                    .then(if (day == selected) Modifier.border(2.dp, Tok.Ink, CircleShape) else Modifier)
+                                    .then(
+                                        when {
+                                            day == selected -> Modifier.border(2.dp, Tok.Ink, CircleShape)
+                                            day == today -> Modifier.border(2.5.dp, Tok.PinkInk, CircleShape)
+                                            else -> Modifier
+                                        },
+                                    )
                                     .clickable { onSelect(day) },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -206,6 +217,11 @@ fun HeatmapCalendar(
                 Box(Modifier.size(6.dp).clip(CircleShape).background(Tok.Ink))
                 Spacer(Modifier.width(4.dp))
                 Text("Deadline", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).border(2.dp, Tok.PinkInk, CircleShape))
+                Spacer(Modifier.width(4.dp))
+                Text("Hari ini", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
             }
         }
     }

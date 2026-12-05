@@ -10,17 +10,28 @@ import id.sinau.ai.AiConfig
 import id.sinau.ai.AiSession
 import id.sinau.ai.AiSettings
 import id.sinau.ai.AiTools
+import id.sinau.ai.ChatCodec
+import id.sinau.ai.ChatExtras
 import id.sinau.ai.ChatMsg
+import id.sinau.ai.ImageAttach
+import id.sinau.ai.PendingAction
+import id.sinau.ai.SourceRef
 import id.sinau.ai.LlmClient
 import id.sinau.ai.StudyBlock
 import id.sinau.container
+import id.sinau.data.Todo
+import id.sinau.data.ScheduleChange
+import id.sinau.data.Planner
 import id.sinau.data.*
 import id.sinau.system.AlarmPrefs
 import id.sinau.system.Alarms
 import id.sinau.system.CalendarSync
 import id.sinau.system.CustomAlarm
 import id.sinau.system.PlannedAlarm
+import id.sinau.system.NextWidget
+import id.sinau.system.QuietMode
 import id.sinau.system.SinauWidget
+import id.sinau.system.Weekly
 import id.sinau.work.Notifs
 import id.sinau.work.PresensiWatch
 import kotlinx.coroutines.Dispatchers
@@ -28,12 +39,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -48,6 +62,10 @@ data class AppData(
     val tasks: List<Task> = emptyList(),
     val exams: List<Exam> = emptyList(),
     val sessions: List<Session> = emptyList(),
+    /** Perubahan jadwal per tanggal & to-do milik pengguna (lihat [Planner]). */
+    val changes: List<ScheduleChange> = emptyList(),
+    val todos: List<Todo> = emptyList(),
+    val autoDone: Set<String> = emptySet(),
 ) {
     val byId: Map<Int, Course> = courses.associateBy { it.id }
     val sessionsByCourse: Map<Int, List<Session>> = sessions.groupBy { it.courseId }
@@ -106,14 +124,22 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
 
     val aiConfig = MutableStateFlow(aiSettings.load())
     val chat = MutableStateFlow<List<ChatMsg>>(emptyList())
+    /** Gambar (path file) & item yang disebut (@) untuk pesan berikutnya. */
+    val attachments = MutableStateFlow<List<String>>(emptyList())
+    val mentions = MutableStateFlow<List<SourceRef>>(emptyList())
+    private val turnActions = mutableListOf<PendingAction>()
+    private val turnSources = mutableListOf<SourceRef>()
+    private val actionLock = Mutex()
     val aiStatus = MutableStateFlow<String?>(null)
     val threadId = MutableStateFlow<Long?>(null)
     val threads: StateFlow<List<ChatThread>> = chatDao.threads().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val data: StateFlow<AppData> =
-        combine(repo.courses, repo.slots, repo.tasks, repo.exams, repo.sessions) { c, s, t, e, ss ->
-            AppData(c, s, t, e, ss)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, AppData())
+        combine(
+            combine(repo.courses, repo.slots, repo.tasks, repo.exams, repo.sessions) { c, s, t, e, ss -> AppData(c, s, t, e, ss) },
+            Planner.state,
+        ) { d, p -> d.copy(changes = p.changes, todos = p.todos, autoDone = p.autoDone) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, AppData())
     val notes: StateFlow<List<Note>> = repo.notes.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val notifs: StateFlow<List<Notif>> = repo.notifs.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val materi: StateFlow<List<Materi>> = repo.materi.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -123,9 +149,13 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         notes = { notes.value },
         materi = { materi.value },
         saveNote = { repo.saveNote(it) },
-        onProposal = { pendingProposal = it },
+        onProposal = { },
         readMateri = { materiText(it) },
-        addAlarm = { label, atMs -> addOneTimeAlarm(label, atMs) },
+        addAlarm = { _, _ -> "" },
+        onAction = { synchronized(turnActions) { turnActions += it } },
+        onSource = { synchronized(turnSources) { turnSources += it } },
+        alarmList = { alarmsForAi() },
+        todos = { Planner.state.value.todos },
     )
     private val session = AiSession(llm, aiTools)
 
@@ -475,8 +505,11 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
         viewModelScope.launch {
             runCatching {
                 val plan = withContext(Dispatchers.IO) {
-                    val p = Alarms.plan(appCtx, snapshot())
+                    val snap = snapshot()
+                    val p = Alarms.plan(appCtx, snap)
                     Alarms.apply(appCtx, p)
+                    runCatching { QuietMode.reschedule(appCtx, snap) }
+                    runCatching { NextWidget.refresh(appCtx) }
                     p
                 }
                 alarmPlan.value = plan
@@ -541,44 +574,273 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
 
     fun sendAi(text: String) {
         val q = text.trim()
-        if (q.isEmpty() || aiStatus.value != null) return
+        val imgs = attachments.value
+        val refs = mentions.value
+        if ((q.isEmpty() && imgs.isEmpty()) || aiStatus.value != null) return
+        val shown = q.ifEmpty { "Lihat gambar ini." }
         val cfg = aiConfig.value
         if (!cfg.ready) {
             chat.update {
-                it + ChatMsg("user", q) +
+                it + ChatMsg("user", shown) +
                     ChatMsg("assistant", "AI belum diatur. Buka Pengaturan → Asisten AI, tempel API key, lalu Simpan.")
             }
             return
         }
-        aiStatus.value = "Berpikir…"
+        attachments.value = emptyList()
+        mentions.value = emptyList()
+        aiStatus.value = if (imgs.isEmpty()) "Berpikir…" else "Melihat gambar…"
         viewModelScope.launch {
             try {
                 val tid = threadId.value ?: chatDao.insertThread(
-                    ChatThread(title = q.take(60), createdAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis())
+                    ChatThread(title = shown.take(60), createdAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis())
                 ).also { threadId.value = it }
-                val userId = chatDao.insertMessage(ChatMessage(threadId = tid, role = "user", text = q, createdAt = System.currentTimeMillis()))
-                chat.update { it + ChatMsg("user", q, id = userId) }
-                pendingProposal = null
+                val userExtras = ChatExtras(sources = refs, images = imgs)
+                val userId = chatDao.insertMessage(
+                    ChatMessage(threadId = tid, role = "user", text = shown, proposal = ChatCodec.encode(userExtras), createdAt = System.currentTimeMillis())
+                )
+                chat.update { it + ChatMsg("user", shown, id = userId, extras = userExtras) }
+                synchronized(turnActions) { turnActions.clear() }
+                synchronized(turnSources) { turnSources.clear() }
+                val prompt = buildString {
+                    append(shown)
+                    if (refs.isNotEmpty()) {
+                        append("\n\n(Yang disebut pengguna: ")
+                        append(refs.joinToString("; ") { r -> "${r.kind} id ${r.ref} \"${r.label}\"" })
+                        append(")")
+                    }
+                }
+                val b64 = withContext(Dispatchers.IO) {
+                    imgs.mapNotNull { p -> runCatching { android.util.Base64.encodeToString(File(p).readBytes(), android.util.Base64.NO_WRAP) }.getOrNull() }
+                }
                 val answer = try {
-                    session.ask(cfg, systemPrompt(), q) { name -> aiStatus.value = toolLabel(name) }
+                    session.ask(cfg, systemPrompt(), prompt, b64) { name -> aiStatus.value = toolLabel(name) }
                 } catch (e: Exception) {
                     "Gagal menghubungi AI: ${e.message ?: "periksa koneksi"}"
                 }
-                val clean = cleanText(answer)
-                val prop = pendingProposal
+                val (body, suggestions) = ChatCodec.splitSuggestions(cleanText(answer))
+                val (clean, mentioned) = resolveMentions(body)
+                val sources = (mentioned + synchronized(turnSources) { turnSources.toList() })
+                    .distinctBy { "${it.kind}|${it.ref}|${it.label}" }.take(8)
+                val extras = ChatExtras(
+                    actions = synchronized(turnActions) { turnActions.toList() },
+                    sources = sources,
+                    suggestions = suggestions,
+                )
                 val at = System.currentTimeMillis()
                 val aid = chatDao.insertMessage(
-                    ChatMessage(threadId = tid, role = "assistant", text = clean, proposal = prop?.let { encodeBlocks(it) }, createdAt = at)
+                    ChatMessage(threadId = tid, role = "assistant", text = clean, proposal = ChatCodec.encode(extras), createdAt = at)
                 )
                 chatDao.updateContext(tid, session.snapshot().toString(), at)
-                chat.update { it + ChatMsg("assistant", clean, proposal = prop, id = aid) }
+                chat.update { it + ChatMsg("assistant", clean, id = aid, extras = extras) }
             } catch (e: Exception) {
                 message.value = "Chat gagal disimpan: ${e.message}"
             } finally {
-                pendingProposal = null
                 aiStatus.value = null
             }
         }
+    }
+
+    /** Ganti token [[tugas:ID]] / [[materi:ID]] / [[matkul:ID]] / [[todo:ID]] di jawaban AI dengan nama, dan jadikan rujukan. */
+    private fun resolveMentions(text: String): Pair<String, List<SourceRef>> {
+        val refs = mutableListOf<SourceRef>()
+        val d = data.value
+        val out = Regex("""\[\[(tugas|materi|matkul|todo):([^\]]+)]]""").replace(text) { m ->
+            val kind = m.groupValues[1]
+            val id = m.groupValues[2].trim()
+            val label = when (kind) {
+                "tugas" -> id.toIntOrNull()?.let { i -> d.tasks.firstOrNull { it.id == i }?.title }
+                "materi" -> materi.value.firstOrNull { "${it.courseId}/${it.id}" == id }?.title
+                "matkul" -> id.toIntOrNull()?.let { i -> d.byId[i]?.nama }
+                else -> Planner.state.value.todos.firstOrNull { it.id == id }?.title
+            }
+            if (label == null) {
+                ""
+            } else {
+                refs += SourceRef(kind, id, label)
+                label
+            }
+        }
+        return out.replace(Regex("[ \t]{2,}"), " ") to refs
+    }
+
+    fun attachImage(uri: Uri) {
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) { runCatching { ImageAttach.save(appCtx, uri) }.getOrNull() }
+            if (path == null) message.value = "Gambar tidak bisa dibuka."
+            else attachments.update { (it + path).takeLast(3) }
+        }
+    }
+
+    fun removeAttachment(path: String) = attachments.update { it - path }
+    fun addMention(r: SourceRef) = mentions.update { (it.filterNot { m -> m.kind == r.kind && m.ref == r.ref } + r).takeLast(5) }
+    fun removeMention(r: SourceRef) = mentions.update { it - r }
+
+    /** Alarm untuk alat AI (daftar_alarm & batalkan_alarm). */
+    private fun alarmsForAi(): JsonArray = buildJsonArray {
+        val now = ZonedDateTime.now(WIB)
+        customAlarms.value.forEach { c ->
+            addJsonObject {
+                put("id", "c:${c.id}")
+                put("judul", c.label.ifBlank { "Alarm" })
+                put("waktu", c.at?.let { ms -> "${dayName(at(ms).toLocalDate())} ${dateLabel(at(ms).toLocalDate())} ${at(ms).format(hm)}" }
+                    ?: ("%02d.%02d".format(c.hour, c.minute) + if (c.days.isEmpty()) " sekali" else " rutin"))
+                put("aktif", c.enabled)
+                put("jenis", "buatan pengguna")
+            }
+        }
+        val plan = runCatching { Alarms.plan(appCtx, data.value) }.getOrDefault(alarmPlan.value)
+        plan.filterNot { it.key.startsWith("custom-") }.take(30).forEach { p ->
+            addJsonObject {
+                put("id", "p:${p.key}")
+                put("judul", p.title)
+                put("waktu", Alarms.describe(p, now))
+                put("jenis", "otomatis (${p.kind})")
+            }
+        }
+    }
+
+    /** Pengguna menekan Setujui/Tolak pada kartu aksi AI. Baru di sini perubahan benar-benar dijalankan. */
+    fun decideAction(msgIndex: Int, actIndex: Int, approve: Boolean) {
+        viewModelScope.launch {
+            actionLock.withLock {
+                val msg = chat.value.getOrNull(msgIndex) ?: return@withLock
+                val act = msg.extras.actions.getOrNull(actIndex) ?: return@withLock
+                if (act.state != PendingAction.PENDING) return@withLock
+                val updated = if (!approve) {
+                    act.copy(state = PendingAction.REJECTED)
+                } else {
+                    runCatching { runAction(act) }.fold(
+                        { act.copy(state = PendingAction.DONE, result = it) },
+                        { act.copy(state = PendingAction.FAILED, result = it.message ?: "Gagal") },
+                    )
+                }
+                val cur = chat.value.getOrNull(msgIndex) ?: return@withLock
+                val ex = cur.extras.copy(actions = cur.extras.actions.mapIndexed { i, a -> if (i == actIndex) updated else a })
+                chat.update { l -> l.mapIndexed { i, m -> if (i == msgIndex) m.copy(extras = ex) else m } }
+                if (cur.id > 0) runCatching { chatDao.setExtras(cur.id, ChatCodec.encode(ex)) }
+                if (approve) updated.result?.let { message.value = it }
+            }
+        }
+    }
+
+    fun approveAll(msgIndex: Int) {
+        val msg = chat.value.getOrNull(msgIndex) ?: return
+        msg.extras.actions.forEachIndexed { i, a -> if (a.state == PendingAction.PENDING) decideAction(msgIndex, i, true) }
+    }
+
+    private suspend fun runAction(a: PendingAction): String {
+        val p = a.payload
+        fun s(k: String) = (p[k] as? JsonPrimitive)?.contentOrNull
+        fun l(k: String) = (p[k] as? JsonPrimitive)?.longOrNull
+        fun i(k: String) = (p[k] as? JsonPrimitive)?.intOrNull
+        return when (a.kind) {
+            "alarm" -> {
+                val atMs = l("at") ?: throw IllegalStateException("Waktu alarm tidak ada")
+                if (atMs <= System.currentTimeMillis()) throw IllegalStateException("Waktunya sudah lewat")
+                val res = addOneTimeAlarm(s("judul").orEmpty(), atMs)
+                // Cadangan di app Jam HP (hanya bisa untuk ≤ 24 jam lagi).
+                if (Alarms.useClockApp(appCtx) && atMs - System.currentTimeMillis() < 86_400_000L) {
+                    val z = at(atMs)
+                    if (Alarms.setInClockApp(appCtx, s("judul").orEmpty(), z.hour, z.minute)) return "$res Juga dipasang di app Jam."
+                }
+                res
+            }
+            "batal_alarm" -> {
+                val id = s("id").orEmpty()
+                when {
+                    id.startsWith("c:") -> {
+                        val cid = id.removePrefix("c:").toLongOrNull() ?: throw IllegalStateException("id alarm tidak valid")
+                        if (customAlarms.value.none { it.id == cid }) throw IllegalStateException("Alarm sudah tidak ada")
+                        deleteCustomAlarm(cid)
+                    }
+                    id.startsWith("p:") -> {
+                        val key = id.removePrefix("p:")
+                        if (key !in Alarms.skipped(appCtx)) Alarms.toggleSkip(appCtx, key)
+                        refreshAlarms()
+                    }
+                    else -> throw IllegalStateException("id alarm tidak valid")
+                }
+                "Alarm dibatalkan."
+            }
+            "todo" -> {
+                Planner.addTodo(
+                    Todo(
+                        id = Planner.newId("t"), title = s("judul").orEmpty().ifBlank { "To-do" }, note = s("catatan"),
+                        courseId = i("courseId"), due = l("due"), alarm = (p["alarm"] as? JsonPrimitive)?.booleanOrNull == true,
+                        source = "ai", createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                refreshAlarms()
+                "To-do ditambahkan."
+            }
+            "jadwal" -> {
+                Planner.addChange(
+                    ScheduleChange(
+                        id = Planner.newId("j"), courseId = i("courseId") ?: throw IllegalStateException("Matkul tidak ada"),
+                        kind = s("kind") ?: "pindah", date = s("date") ?: throw IllegalStateException("Tanggal tidak ada"),
+                        fromStart = s("fromStart"), newDate = s("newDate"), newStart = s("newStart"), newEnd = s("newEnd"),
+                        room = s("room"), note = s("note"), createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                plannerChanged()
+                "Jadwal minggu itu diperbarui."
+            }
+            "catatan" -> {
+                val t = System.currentTimeMillis()
+                repo.saveNote(Note(courseId = i("courseId"), title = s("judul").orEmpty(), body = s("isi").orEmpty(), createdAt = t, updatedAt = t))
+                "Catatan disimpan."
+            }
+            "blok" -> {
+                val blocks = ChatCodec.blocksFrom(p["blocks"]).orEmpty()
+                val n = CalendarSync.addStudyBlocks(appCtx, blocks)
+                if (n <= 0) throw IllegalStateException("Aktifkan sinkron kalender di Pengaturan dulu.")
+                "$n blok belajar ditambahkan ke kalender."
+            }
+            else -> throw IllegalStateException("Aksi tidak dikenal")
+        }
+    }
+
+    // ---------- To-do & perubahan jadwal ----------
+
+    /** Jadwal/to-do berubah: alarm, mode senyap, widget, dan kalender ikut dihitung ulang. */
+    private fun plannerChanged() {
+        refreshAlarms()
+        viewModelScope.launch {
+            runCatching { SinauWidget.refresh(appCtx) }
+            if (CalendarSync.isEnabled(appCtx)) runCatching { CalendarSync.sync(appCtx, data.value) }
+        }
+    }
+
+    fun addTodo(title: String, courseId: Int?, due: Long?, alarm: Boolean, note: String? = null) {
+        if (title.isBlank()) return
+        Planner.addTodo(
+            Todo(
+                id = Planner.newId("t"), title = title.trim(), note = note?.takeIf { it.isNotBlank() }, courseId = courseId,
+                due = due, alarm = alarm && due != null, source = "manual", createdAt = System.currentTimeMillis(),
+            ),
+        )
+        plannerChanged()
+    }
+
+    fun toggleTodo(id: String) {
+        Planner.toggleTodo(id)
+        plannerChanged()
+    }
+
+    fun deleteTodo(id: String) {
+        Planner.deleteTodo(id)
+        plannerChanged()
+    }
+
+    fun toggleAutoTodo(key: String) = Planner.toggleAuto(key)
+
+    fun previewWeekly() {
+        viewModelScope.launch(Dispatchers.IO) { runCatching { Weekly.post(appCtx, snapshot()) } }
+    }
+
+    fun deleteChange(id: String) {
+        Planner.deleteChange(id)
+        plannerChanged()
     }
 
     /** Percakapan baru; yang lama tetap tersimpan di riwayat. */
@@ -598,7 +860,10 @@ class AppViewModel(private val repo: Repository, app: Context) : ViewModel() {
             val msgs = chatDao.messages(id)
             session.restore(runCatching { Json.parseToJsonElement(t.context) as? JsonArray }.getOrNull() ?: JsonArray(emptyList()))
             threadId.value = id
-            chat.value = msgs.map { m -> ChatMsg(m.role, m.text, m.proposal?.let { decodeBlocks(it) }, m.added, m.id) }
+            chat.value = msgs.map { m ->
+                val ex = ChatCodec.decode(m.proposal)
+                ChatMsg(m.role, m.text, ex.blocks, m.added, m.id, ex)
+            }
         }
     }
 
@@ -713,9 +978,14 @@ Aturan:
 - Untuk meringkas, menjelaskan, atau membuat soal dari materi kuliah: panggil baca_materi (pakai daftar_materi kalau judulnya belum jelas). Sebut halaman/slide sumbernya. Kalau isinya panjang, baca bagian berikutnya sebelum menyimpulkan.
 - Soal latihan: beri nomor, pilihan jawaban bila diminta pilihan ganda, dan kunci jawaban di akhir.
 - Kamu tidak bisa melakukan presensi atau mengumpulkan tugas. Arahkan ke tombol di app.
-- Untuk menyusun jadwal belajar: pakai alat jadwal dan slot_kosong, lalu panggil usulkan_blok_belajar dengan format YYYY-MM-DDTHH:mm. Jangan bilang sudah masuk kalender; pengguna yang menekan tombol konfirmasi.
-- Panggil simpan_catatan hanya kalau pengguna meminta mencatat sesuatu.
-- Panggil pasang_alarm hanya kalau pengguna meminta alarm atau minta dibangunkan; sebutkan waktu alarmnya di jawaban.
+- SEMUA perubahan hanya DIUSULKAN dan baru terjadi setelah pengguna menekan "Setujui" di kartu chat: pasang_alarm, batalkan_alarm, tambah_todo, ubah_jadwal, simpan_catatan, usulkan_blok_belajar. Jangan pernah bilang sudah dipasang/dibatalkan/ditambahkan; bilang "cek kartunya lalu tekan Setujui".
+- Untuk menyusun jadwal belajar: pakai alat jadwal dan slot_kosong, lalu panggil usulkan_blok_belajar dengan format YYYY-MM-DDTHH:mm.
+- Batalkan alarm: panggil daftar_alarm dulu untuk mendapat id, lalu batalkan_alarm.
+- Pengumuman yang ditempel pengguna (mis. dari grup WA) atau foto/gambar pengumuman: baca baik-baik. Perubahan jadwal minggu tertentu (kuliah pindah/libur/pengganti) → ubah_jadwal (cek dulu jadwal untuk matkul_id dan jam aslinya). Tugas/kuis/pengumpulan baru → tambah_todo dengan tenggatnya. Sebutkan ringkas apa saja yang kamu usulkan.
+- Panggil simpan_catatan hanya kalau pengguna meminta mencatat; pasang_alarm hanya kalau pengguna meminta alarm atau minta dibangunkan.
+- Kalau pengguna melampirkan gambar (foto papan tulis, jadwal, soal, pengumuman), baca isinya dan jawab berdasarkan gambar itu.
+- Saat menyebut tugas, materi, matkul, atau to-do TERTENTU yang id-nya kamu dapat dari alat, tulis tokennya sebagai pengganti nama: [[tugas:ID]], [[materi:ID]], [[matkul:ID]], [[todo:ID]]. Token itu otomatis berubah jadi nama yang bisa diketuk. Jangan tulis namanya lagi di sebelah token.
+- Akhiri SETIAP jawaban dengan tepat satu baris terakhir: "SARAN: <opsi 1> | <opsi 2> | <opsi 3>" berisi 2–3 langkah lanjutan singkat (maks 6 kata, ditulis sebagai permintaan pengguna, mis. "Pasang alarm H-1 deadline").
 - Untuk pertanyaan materi pelajaran umum, jawab dari pengetahuanmu dan bedakan dengan data dari ETHOL.
 """.trim()
     }
@@ -730,9 +1000,14 @@ Aturan:
         "cari" -> "Mencari di catatan & materi…"
         "daftar_materi" -> "Melihat daftar materi…"
         "baca_materi" -> "Membaca isi materi…"
-        "simpan_catatan" -> "Menyimpan catatan…"
+        "simpan_catatan" -> "Menyiapkan catatan…"
         "usulkan_blok_belajar" -> "Menyusun blok belajar…"
-        "pasang_alarm" -> "Memasang alarm…"
+        "pasang_alarm" -> "Menyiapkan usulan alarm…"
+        "daftar_alarm" -> "Melihat alarm…"
+        "batalkan_alarm" -> "Menyiapkan pembatalan alarm…"
+        "daftar_todo" -> "Melihat to-do…"
+        "tambah_todo" -> "Menyiapkan to-do…"
+        "ubah_jadwal" -> "Menyiapkan perubahan jadwal…"
         else -> "Bekerja…"
     }
 

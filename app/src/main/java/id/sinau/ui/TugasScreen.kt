@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
@@ -65,38 +67,81 @@ fun taskWhen(t: Task, now: ZonedDateTime): String {
     }
 }
 
-/** Kartu tugas bertumpuk (ref pet care): lingkaran kosong = belum (Zeigarnik), terisi = selesai. */
+/** Daftar kartu tugas. */
 @Composable
 fun TaskStack(list: List<Task>, d: AppData, now: ZonedDateTime, onOpen: (Task) -> Unit) {
     val nowMs = now.toInstant().toEpochMilli()
-    Column(verticalArrangement = Arrangement.spacedBy((-22).dp)) {
-        list.forEachIndexed { i, t ->
-            val tone = taskTone(t, nowMs)
-            FlatCard(
-                color = tone.strong,
-                onClick = { onOpen(t) },
-                padding = PaddingValues(start = 20.dp, end = 18.dp, top = 18.dp, bottom = if (i == list.lastIndex) 20.dp else 40.dp),
-            ) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        list.forEach { t -> TaskCard(t, d, now, nowMs) { onOpen(t) } }
+    }
+}
+
+/**
+ * Kartu tugas: strip kiri = urgensi (pink mendesak, hijau selesai, netral masih lama),
+ * ikon & warna folder matkul, label sisa waktu, jumlah lampiran, lingkaran centang (kosong = belum).
+ */
+@Composable
+fun TaskCard(t: Task, d: AppData, now: ZonedDateTime, nowMs: Long, onClick: () -> Unit) {
+    val course = d.byId[t.courseId]
+    val dl = t.deadline
+    val done = t.submittedAt != null || t.grade != null
+    val left = dl?.let { it - nowMs }
+    val urgent = !done && left != null && left < DAY_MS
+    val soon = !done && left != null && left < 3 * DAY_MS
+    val strip = when {
+        done -> Tok.Green
+        soon -> Tok.Pink
+        else -> Tok.CardMuted
+    }
+    val files = remember(t.fileUrls) { t.fileUrls.lines().count { it.isNotBlank() } }
+    FlatCard(color = if (urgent) Tok.PinkSoft else Tok.Surface, onClick = onClick, padding = PaddingValues(0.dp)) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(Modifier.width(6.dp).fillMaxHeight().background(strip))
+            Column(Modifier.weight(1f).padding(start = 14.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            d.byId[t.courseId]?.nama ?: "Mata kuliah", style = MaterialTheme.typography.labelMedium,
-                            color = Tok.Ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(6.dp))
-                        Text(taskWhen(t, now), style = MaterialTheme.typography.bodyMedium)
+                    if (course != null) {
+                        Box(
+                            Modifier.size(26.dp).clip(CircleShape).background(CourseStyle.color(course).color),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(CourseStyle.icon(course).icon, null, modifier = Modifier.size(15.dp)) }
+                        Spacer(Modifier.width(8.dp))
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        course?.nama ?: "Mata kuliah", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
                     val g = t.grade
                     when {
-                        g != null -> Tag("Nilai ${g.roundToInt()}", Tok.Card, Tok.Ink)
-                        t.submittedAt != null -> Box(
-                            Modifier.size(30.dp).clip(CircleShape).background(Tok.Ink),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Rounded.Check, "Terkumpul", tint = Tok.OnInk, modifier = Modifier.size(18.dp)) }
-                        else -> Box(Modifier.size(30.dp).border(2.dp, Tok.Ink, CircleShape))
+                        g != null -> Tag("Nilai ${g.roundToInt()}", Tok.GreenSoft, Tok.GreenInk)
+                        t.submittedAt != null -> Tag("Terkumpul", Tok.GreenSoft, Tok.GreenInk)
+                        dl == null -> {}
+                        left != null && left < 0 -> Tag("Terlewat", Tok.Pink, Tok.Ink)
+                        soon -> Tag(shortLeft(now, at(dl)) + " lagi", Tok.Pink, Tok.Ink)
+                        else -> Tag(shortLeft(now, at(dl)) + " lagi", Tok.CardMuted, Tok.Ink2)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Schedule, null, tint = Tok.Ink3, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        taskWhen(t, now), style = MaterialTheme.typography.labelMedium, color = Tok.Ink2,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    if (files > 0) {
+                        Icon(Icons.Rounded.AttachFile, "Lampiran", tint = Tok.Ink3, modifier = Modifier.size(14.dp))
+                        Text("$files", style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    if (done) {
+                        Box(Modifier.size(26.dp).clip(CircleShape).background(Tok.Ink), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Check, "Terkumpul", tint = Tok.OnInk, modifier = Modifier.size(16.dp))
+                        }
+                    } else {
+                        Box(Modifier.size(26.dp).border(2.dp, Tok.Ink, CircleShape))
                     }
                 }
             }
@@ -133,6 +178,7 @@ fun TugasScreen(vm: AppViewModel, nav: Nav) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { ScreenTitle("Tugas", "${groups[TaskFilter.Belum].orEmpty().size} belum dikumpulkan") }
+        item { TodoCard(vm, nav, todoItems(d, now), max = null) }
         item {
             val done = week.count { it.submittedAt != null }
             FlatCard {

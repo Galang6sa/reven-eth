@@ -4,12 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -200,6 +202,9 @@ fun SinauTheme(content: @Composable () -> Unit) {
             medium = RoundedCornerShape(20.dp),
             large = RoundedCornerShape(28.dp),
         ),
-        content = content,
-    )
+    ) {
+        // App tidak memakai Surface/Scaffold, jadi warna teks & ikon bawaan harus diset sendiri
+        // (bawaannya hitam → tak terlihat di mode gelap).
+        CompositionLocalProvider(LocalContentColor provides Tok.Ink, content = content)
+    }
 }

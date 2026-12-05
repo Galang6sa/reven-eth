@@ -151,7 +151,7 @@ private fun OverviewCard(st: AttStats) {
                     style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                 )
             }
-            Blek(if (safe) Pose.Hadir else Pose.Panik, 64.dp)
+            Blek(if (safe) Pose.Hadir else Pose.Panik, 84.dp)
         }
     }
 }

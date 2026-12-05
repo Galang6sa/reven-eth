@@ -34,6 +34,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.sinau.system.AlarmPrefs
 import id.sinau.system.Alarms
+import id.sinau.system.Weekly
+import id.sinau.system.QuietMode
 import id.sinau.system.CustomAlarm
 
 private val dayShort = listOf("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
@@ -113,6 +115,65 @@ fun AlarmScreen(vm: AppViewModel, nav: Nav) {
             }
         }
 
+        item { SectionTitle("Bunyi") }
+        item {
+            var vib by remember { mutableStateOf(Alarms.vibrateOnly(ctx)) }
+            var clock by remember { mutableStateOf(Alarms.useClockApp(ctx)) }
+            val vol = remember(now) { Alarms.alarmVolume(ctx) }
+            FlatCard {
+                if (vol == 0 && !vib) {
+                    Text(
+                        "Volume alarm HP sedang 0. Sinau akan menaikkannya saat alarm berbunyi, tapi sebaiknya naikkan sendiri di pengaturan suara.",
+                        style = MaterialTheme.typography.bodyMedium, color = Tok.PinkInk,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                SwitchRow("Getar saja", "Alarm bergetar tanpa suara", vib) { vib = it; Alarms.setVibrateOnly(ctx, it) }
+                Spacer(Modifier.height(10.dp))
+                SwitchRow(
+                    "Pasang juga di app Jam HP",
+                    "Alarm yang kamu setujui dari AI ikut dipasang di app Jam bawaan, sebagai cadangan kalau HP mematikan Sinau",
+                    clock,
+                ) { clock = it; Alarms.setUseClockApp(ctx, it) }
+            }
+        }
+
+        item { SectionTitle("Saat kuliah & akhir pekan") }
+        item {
+            var quiet by remember { mutableStateOf(QuietMode.isOn(ctx)) }
+            var dnd by remember { mutableStateOf(QuietMode.useDnd(ctx)) }
+            var dndOk by remember { mutableStateOf(QuietMode.hasDndAccess(ctx)) }
+            var weekly by remember { mutableStateOf(Weekly.isOn(ctx)) }
+            LifecycleResumeEffect(Unit) {
+                dndOk = QuietMode.hasDndAccess(ctx)
+                onPauseOrDispose { }
+            }
+            FlatCard {
+                SwitchRow(
+                    "Senyap otomatis saat kuliah",
+                    "HP getar saat kuliah mulai, kembali normal saat selesai. Ada tombol \"Akhiri sekarang\" di notifikasi.",
+                    quiet,
+                ) { quiet = it; QuietMode.setOn(ctx, it); vm.refreshAlarms() }
+                if (quiet) {
+                    Spacer(Modifier.height(10.dp))
+                    SwitchRow("Pakai Jangan Ganggu", "Lebih senyap dari getar; butuh izin sekali", dnd && dndOk) { v ->
+                        if (v && !dndOk) runCatching { ctx.startActivity(QuietMode.dndSettings()) }
+                        dnd = v
+                        QuietMode.setUseDnd(ctx, v)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                SwitchRow("Ringkasan mingguan", "Minggu 19.00: kuliah, deadline, ujian, dan jatah absen minggu depan", weekly) {
+                    weekly = it
+                    Weekly.setOn(ctx, it)
+                }
+                if (weekly) {
+                    Spacer(Modifier.height(8.dp))
+                    PillButton("Lihat contohnya sekarang", container = Tok.Card, content = Tok.Ink, onClick = { vm.previewWeekly() })
+                }
+            }
+        }
+
         item { SectionTitle("Otomatis dari ETHOL") }
         item {
             FlatCard {
@@ -177,17 +238,46 @@ fun AlarmScreen(vm: AppViewModel, nav: Nav) {
                             title = a.title,
                             subtitle = "${Alarms.describe(a, now)} · ${a.text}",
                             trailing = {
-                                Text(
-                                    "Lewati", style = MaterialTheme.typography.labelLarge, color = Tok.PinkInk,
-                                    modifier = Modifier.clip(CircleShape).clickable { vm.skipAlarm(a.key) }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    // App Jam hanya bisa memasang jam berikutnya, jadi hanya untuk ≤ 24 jam lagi.
+                                    if (a.at - System.currentTimeMillis() < 86_400_000L) {
+                                        Text(
+                                            "Jam HP", style = MaterialTheme.typography.labelLarge, color = Tok.BlueInk,
+                                            modifier = Modifier.clip(CircleShape).clickable {
+                                                val z = at(a.at)
+                                                if (!Alarms.setInClockApp(ctx, a.title, z.hour, z.minute)) {
+                                                    android.widget.Toast.makeText(ctx, "App Jam tidak ditemukan.", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            }.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                    Text(
+                                        "Lewati", style = MaterialTheme.typography.labelLarge, color = Tok.PinkInk,
+                                        modifier = Modifier.clip(CircleShape).clickable { vm.skipAlarm(a.key) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    )
+                                }
                             },
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(sub, style = MaterialTheme.typography.labelMedium, color = Tok.Ink3)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Tok.OnInk, checkedTrackColor = Tok.Ink),
+        )
     }
 }
 

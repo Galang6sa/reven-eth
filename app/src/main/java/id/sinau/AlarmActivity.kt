@@ -75,8 +75,10 @@ class AlarmActivity : ComponentActivity() {
 
         BlekStyle.load(this)
         Tok.load(this)
+        val opened = android.os.SystemClock.uptimeMillis()
         setContent {
             SinauTheme {
+              androidx.compose.runtime.CompositionLocalProvider(id.sinau.ui.LocalScreenStart provides opened) {
                 val now = rememberTicker(1_000L)
                 val bg = if (kind == "deadline" || kind == "ujian") Tok.Pink else Tok.Blue
                 Column(
@@ -111,6 +113,7 @@ class AlarmActivity : ComponentActivity() {
                         )
                     }
                 }
+              }
             }
         }
     }

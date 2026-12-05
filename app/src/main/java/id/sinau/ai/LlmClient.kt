@@ -35,6 +35,8 @@ data class ChatMsg(
     val added: Boolean = false,
     /** id baris di database riwayat chat (0 = belum disimpan). */
     val id: Long = 0,
+    /** Aksi yang menunggu persetujuan, sumber, saran lanjutan, gambar terlampir. */
+    val extras: ChatExtras = ChatExtras(),
 )
 
 class LlmError(message: String) : Exception(message)
@@ -153,16 +155,47 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
         trim()
     }
 
-    suspend fun ask(cfg: AiConfig, system: String, text: String, onTool: (String) -> Unit): String {
+    /**
+     * [images] = JPEG base64 (tanpa prefiks). Gambar hanya dikirim pada giliran ini; setelah selesai,
+     * riwayat menyimpan teksnya saja supaya percakapan berikutnya tidak membawa data gambar yang besar.
+     */
+    suspend fun ask(
+        cfg: AiConfig,
+        system: String,
+        text: String,
+        images: List<String> = emptyList(),
+        onTool: (String) -> Unit,
+    ): String {
         val mark = history.size
+        fun lighten() {
+            if (images.isNotEmpty() && mark < history.size) {
+                history[mark] = buildJsonObject { put("role", "user"); put("content", "$text\n[${images.size} gambar dilampirkan]") }
+            }
+        }
         try {
-            history += buildJsonObject { put("role", "user"); put("content", text) }
+            history += buildJsonObject {
+                put("role", "user")
+                if (images.isEmpty()) {
+                    put("content", text)
+                } else {
+                    putJsonArray("content") {
+                        addJsonObject { put("type", "text"); put("text", text) }
+                        images.forEach { b64 ->
+                            addJsonObject {
+                                put("type", "image_url")
+                                putJsonObject("image_url") { put("url", "data:image/jpeg;base64,$b64") }
+                            }
+                        }
+                    }
+                }
+            }
             repeat(6) {
                 val sys = buildJsonObject { put("role", "system"); put("content", system) }
                 val reply = client.complete(cfg, listOf(sys) + history, tools.spec)
                 history += reply
                 val calls = reply["tool_calls"] as? JsonArray
                 if (calls.isNullOrEmpty()) {
+                    lighten()
                     trim()
                     return contentText(reply["content"]).ifBlank { "Maaf, aku belum punya jawaban." }
                 }
@@ -184,6 +217,7 @@ class AiSession(private val client: LlmClient, private val tools: AiTools) {
                     }
                 }
             }
+            lighten()
             trim()
             return "Permintaannya terlalu panjang untuk diselesaikan sekaligus. Coba lebih spesifik."
         } catch (e: Exception) {

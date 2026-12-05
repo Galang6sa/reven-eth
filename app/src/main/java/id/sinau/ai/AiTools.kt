@@ -5,6 +5,7 @@ import id.sinau.WIB
 import id.sinau.data.Materi
 import id.sinau.data.Note
 import id.sinau.data.Task
+import id.sinau.data.Todo
 import id.sinau.data.etholFileUrl
 import id.sinau.data.fileNameOf
 import id.sinau.ui.AppData
@@ -38,8 +39,15 @@ class AiTools(
     private val onProposal: (List<StudyBlock>) -> Unit,
     /** Unduh (bila perlu) lalu ambil teks materi. Berjalan di HP; hanya potongan teks yang dikirim ke AI. */
     private val readMateri: suspend (Materi) -> String,
-    /** Pasang alarm sekali; mengembalikan pesan konfirmasi. */
-    private val addAlarm: (String, Long) -> String,
+    /** (tidak dipakai lagi: alarm kini lewat persetujuan) */
+    @Suppress("unused") private val addAlarm: (String, Long) -> String,
+    /** Usulan aksi yang menunggu tombol Setujui pengguna. */
+    private val onAction: (PendingAction) -> Unit = {},
+    /** Catat data yang dibaca untuk ditampilkan sebagai "Sumber" jawaban. */
+    private val onSource: (SourceRef) -> Unit = {},
+    /** Alarm yang ada: custom ("c:<id>") dan otomatis 7 hari ke depan ("p:<kunci>"). */
+    private val alarmList: () -> JsonArray = { JsonArray(emptyList()) },
+    private val todos: () -> List<Todo> = { emptyList() },
 ) {
     val spec: JsonArray = buildJsonArray {
         tool("ringkas_hari_ini", "Ringkasan hari ini: kuliah, tugas belum dikumpulkan, ujian 7 hari ke depan, presensi tidak tercatat.",
@@ -68,12 +76,50 @@ class AiTools(
                 "matkul" to prop("string", "Opsional, sebagian nama matkul untuk mempersempit"),
                 "bagian" to prop("integer", "Opsional, bagian ke- (mulai 1) bila teks panjang"),
             ), listOf("judul"))
-        tool("pasang_alarm", "Pasang alarm berbunyi di HP pada waktu tertentu. HANYA jika pengguna meminta alarm/dibangunkan/diingatkan dengan bunyi.",
+        tool("daftar_alarm", "Daftar alarm yang aktif (buatan pengguna & otomatis 7 hari ke depan) beserta id-nya.", emptyMap())
+        tool("batalkan_alarm", "USULKAN membatalkan alarm (pengguna yang menyetujui). Ambil id dari daftar_alarm.",
+            mapOf("id" to prop("string", "id dari daftar_alarm, mis. 'c:1733' atau 'p:kuliah-12-2026-12-07-07.00'")), listOf("id"))
+        tool("daftar_todo", "Daftar to-do buatan pengguna (belum & sudah selesai).", emptyMap())
+        tool("tambah_todo", "USULKAN to-do/tugas baru (dari permintaan, pengumuman WA, foto, atau suara). Pengguna yang menyetujui.",
+            mapOf("item" to buildJsonObject {
+                put("type", "array")
+                putJsonObject("items") {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        put("judul", prop("string", "Apa yang harus dikerjakan"))
+                        put("tenggat", prop("string", "Opsional, YYYY-MM-DDTHH:mm WIB"))
+                        put("matkul_id", prop("integer", "Opsional, id matkul"))
+                        put("catatan", prop("string", "Opsional, detail singkat"))
+                        put("alarm", prop("boolean", "true kalau pengguna minta diingatkan dengan alarm"))
+                    }
+                    putJsonArray("required") { add("judul") }
+                }
+            }), listOf("item"))
+        tool("ubah_jadwal", "USULKAN perubahan jadwal kuliah untuk tanggal tertentu saja (dosen memindah, meniadakan, atau menambah kuliah pengganti). Pengguna yang menyetujui.",
+            mapOf("perubahan" to buildJsonObject {
+                put("type", "array")
+                putJsonObject("items") {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        put("matkul_id", prop("integer", "id matkul (lihat alat jadwal)"))
+                        put("jenis", propEnum("pindah = jadwal digeser; batal = ditiadakan; tambah = kuliah tambahan/pengganti", listOf("pindah", "batal", "tambah")))
+                        put("tanggal", prop("string", "YYYY-MM-DD tanggal kuliah asal (untuk tambah: tanggal kuliahnya)"))
+                        put("jam_asal", prop("string", "Opsional HH:mm jam mulai kuliah asal bila matkul ada 2x sehari"))
+                        put("tanggal_baru", prop("string", "Untuk pindah: YYYY-MM-DD"))
+                        put("mulai", prop("string", "HH:mm"))
+                        put("selesai", prop("string", "Opsional HH:mm"))
+                        put("ruang", prop("string", "Opsional"))
+                        put("catatan", prop("string", "Opsional, mis. 'online via Zoom'"))
+                    }
+                    putJsonArray("required") { add("matkul_id"); add("jenis"); add("tanggal") }
+                }
+            }), listOf("perubahan"))
+        tool("pasang_alarm", "USULKAN alarm berbunyi pada waktu tertentu (pengguna yang menyetujui). HANYA jika pengguna meminta alarm/dibangunkan/diingatkan dengan bunyi.",
             mapOf(
                 "waktu" to prop("string", "YYYY-MM-DDTHH:mm (WIB)"),
                 "judul" to prop("string", "Label alarm, mis. 'Bangun, kuliah Pancasila'"),
             ), listOf("waktu"))
-        tool("simpan_catatan", "Simpan catatan baru. HANYA jika pengguna meminta mencatat.",
+        tool("simpan_catatan", "USULKAN catatan baru (pengguna yang menyetujui). HANYA jika pengguna meminta mencatat.",
             mapOf(
                 "isi" to prop("string", "Isi catatan"),
                 "judul" to prop("string", "Opsional"),
@@ -113,12 +159,143 @@ class AiTools(
                 "simpan_catatan" -> note(a)
                 "pasang_alarm" -> alarm(a)
                 "usulkan_blok_belajar" -> propose(a)
+                "daftar_alarm" -> alarmList()
+                "batalkan_alarm" -> cancelAlarm(a)
+                "daftar_todo" -> todoList(d)
+                "tambah_todo" -> addTodos(d, a)
+                "ubah_jadwal" -> changeSchedule(d, a)
                 else -> err("Alat tidak dikenal: $name")
             }
         } catch (e: Exception) {
             err(e.message ?: "Gagal menjalankan alat")
         }
+        sourceOf(name, a, d)?.let(onSource)
         return out.toString()
+    }
+
+    /** Rujukan umum per alat (rujukan spesifik materi dicatat di readDoc). */
+    private fun sourceOf(name: String, a: JsonObject, d: AppData): SourceRef? = when (name) {
+        "ringkas_hari_ini" -> SourceRef("ringkasan", null, "Ringkasan hari ini")
+        "daftar_tugas" -> SourceRef("tugas", null, "Daftar tugas")
+        "detail_tugas" -> a.int("id")?.let { id -> d.tasks.firstOrNull { it.id == id }?.let { SourceRef("tugas", id.toString(), it.title) } }
+        "jadwal", "slot_kosong" -> SourceRef("jadwal", null, "Jadwal")
+        "kehadiran" -> SourceRef("kehadiran", null, "Rekap kehadiran")
+        "cari" -> SourceRef("cari", null, "Cari \"${a.str("kata").orEmpty()}\"")
+        "daftar_materi" -> SourceRef("materi", null, "Daftar materi")
+        "daftar_todo" -> SourceRef("todo", null, "To-do")
+        "daftar_alarm" -> SourceRef("alarm", null, "Alarm")
+        else -> null
+    }
+
+    private fun pending(title: String) = buildJsonObject {
+        put("status", "diusulkan; menunggu pengguna menekan Setujui di chat")
+        put("aksi", title)
+    }
+
+    private fun cancelAlarm(a: JsonObject): JsonObject {
+        val id = a.str("id") ?: return err("id alarm kosong; pakai daftar_alarm")
+        val found = alarmList().firstOrNull { (it as? JsonObject)?.str("id") == id } as? JsonObject
+            ?: return err("Alarm $id tidak ditemukan; pakai daftar_alarm")
+        val label = listOfNotNull(found.str("waktu"), found.str("judul")).joinToString(" · ")
+        val title = "Batalkan alarm"
+        onAction(PendingAction("batal_alarm", title, label, buildJsonObject { put("id", id) }))
+        return pending("$title $label")
+    }
+
+    private fun todoList(d: AppData) = buildJsonArray {
+        todos().sortedWith(compareBy({ it.done }, { it.due ?: Long.MAX_VALUE })).take(40).forEach { t ->
+            addJsonObject {
+                put("id", t.id)
+                put("judul", t.title)
+                put("selesai", t.done)
+                t.due?.let { put("tenggat", "${dayName(at(it).toLocalDate())} ${dateLabel(at(it).toLocalDate())} ${at(it).format(hm)}") }
+                t.courseId?.let { cid -> put("matkul", d.byId[cid]?.nama ?: "-") }
+                t.note?.let { put("catatan", it) }
+            }
+        }
+    }
+
+    private fun addTodos(d: AppData, a: JsonObject): JsonObject {
+        val arr = a["item"] as? JsonArray ?: return err("item kosong")
+        var n = 0
+        arr.take(10).forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val judul = o.str("judul") ?: return@forEach
+            val due = o.str("tenggat")?.let(::parseDt)?.atZone(WIB)?.toInstant()?.toEpochMilli()
+            val cid = o.int("matkul_id")?.takeIf { d.byId.containsKey(it) }
+            val alarm = (o["alarm"] as? JsonPrimitive)?.booleanOrNull == true
+            val detail = listOfNotNull(
+                cid?.let { d.byId[it]?.nama },
+                due?.let { "tenggat ${dayName(at(it).toLocalDate())} ${dateLabel(at(it).toLocalDate())} ${at(it).format(hm)}" },
+                if (alarm && due != null) "dengan alarm" else null,
+                o.str("catatan"),
+            ).joinToString(" · ")
+            onAction(PendingAction("todo", judul, detail, buildJsonObject {
+                put("judul", judul)
+                due?.let { put("due", it) }
+                cid?.let { put("courseId", it) }
+                o.str("catatan")?.let { put("catatan", it) }
+                put("alarm", alarm && due != null)
+            }))
+            n++
+        }
+        if (n == 0) return err("Tidak ada item yang valid")
+        return buildJsonObject { put("status", "$n to-do diusulkan; menunggu pengguna menekan Setujui") }
+    }
+
+    private fun changeSchedule(d: AppData, a: JsonObject): JsonObject {
+        val arr = a["perubahan"] as? JsonArray ?: return err("perubahan kosong")
+        val problems = mutableListOf<String>()
+        var n = 0
+        arr.take(10).forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val cid = o.int("matkul_id")
+            val course = cid?.let { d.byId[it] }
+            val jenis = o.str("jenis")
+            val tgl = o.date("tanggal")
+            if (course == null || jenis !in setOf("pindah", "batal", "tambah") || tgl == null) {
+                problems += "matkul_id/jenis/tanggal tidak valid: $o"
+                return@forEach
+            }
+            val baru = o.date("tanggal_baru")
+            val mulai = o.str("mulai")?.take(5)?.replace('.', ':')
+            val selesai = o.str("selesai")?.take(5)?.replace('.', ':')
+            if (jenis != "batal" && mulai == null && jenis == "tambah") {
+                problems += "kuliah tambahan butuh jam mulai"
+                return@forEach
+            }
+            val day = { x: LocalDate -> "${dayName(x)} ${dateLabel(x)}" }
+            val title = when (jenis) {
+                "batal" -> "${course.nama} ditiadakan"
+                "tambah" -> "Kuliah tambahan ${course.nama}"
+                else -> "${course.nama} dipindah"
+            }
+            val detail = listOfNotNull(
+                when (jenis) {
+                    "batal" -> day(tgl)
+                    "tambah" -> "${day(tgl)} $mulai" + (selesai?.let { "–$it" } ?: "")
+                    else -> "dari ${day(tgl)} → ${day(baru ?: tgl)}" + (mulai?.let { " $it" } ?: "") + (selesai?.let { "–$it" } ?: "")
+                },
+                o.str("ruang"),
+                o.str("catatan"),
+            ).joinToString(" · ")
+            onAction(PendingAction("jadwal", title, detail, buildJsonObject {
+                put("courseId", course.id)
+                put("kind", jenis)
+                put("date", tgl.toString())
+                o.str("jam_asal")?.let { put("fromStart", it.take(5).replace('.', ':')) }
+                baru?.let { put("newDate", it.toString()) }
+                mulai?.let { put("newStart", it) }
+                selesai?.let { put("newEnd", it) }
+                o.str("ruang")?.let { put("room", it) }
+                o.str("catatan")?.let { put("note", it) }
+            }))
+            n++
+        }
+        return buildJsonObject {
+            put("status", "$n perubahan diusulkan; menunggu pengguna menekan Setujui")
+            if (problems.isNotEmpty()) putJsonArray("dilewati") { problems.forEach { add(it) } }
+        }
     }
 
     private fun taskJson(t: Task, d: AppData, now: ZonedDateTime) = buildJsonObject {
@@ -312,6 +489,7 @@ class AiTools(
             .filter { m -> matkul == null || d.byId[m.courseId]?.nama?.contains(matkul, true) == true }
             .take(60).forEach { m ->
                 addJsonObject {
+                    put("id", "${m.courseId}/${m.id}")
                     put("judul", m.title)
                     put("file", fileNameOf(m.url.orEmpty()))
                     put("matkul", d.byId[m.courseId]?.nama ?: "-")
@@ -341,6 +519,7 @@ class AiTools(
             }
         }
         val m = best.first
+        onSource(SourceRef("materi", "${m.courseId}/${m.id}", m.title))
         val text = readMateri(m)
         if (text.isBlank()) return err("Isi file kosong atau berupa gambar hasil scan, jadi teksnya tidak bisa dibaca.")
         val size = 12_000
@@ -356,17 +535,26 @@ class AiTools(
         }
     }
 
-    private suspend fun note(a: JsonObject): JsonObject {
+    private fun note(a: JsonObject): JsonObject {
         val isi = a.str("isi") ?: return err("Isi catatan kosong")
-        val t = System.currentTimeMillis()
-        saveNote(Note(courseId = a.int("matkul_id"), title = a.str("judul").orEmpty(), body = isi, createdAt = t, updatedAt = t))
-        return buildJsonObject { put("ok", true) }
+        val judul = a.str("judul").orEmpty()
+        onAction(PendingAction("catatan", "Simpan catatan" + (if (judul.isNotBlank()) ": $judul" else ""), isi.take(140), buildJsonObject {
+            put("isi", isi)
+            put("judul", judul)
+            a.int("matkul_id")?.let { put("courseId", it) }
+        }))
+        return pending("simpan catatan")
     }
 
     private fun alarm(a: JsonObject): JsonObject {
         val t = a.str("waktu")?.let(::parseDt) ?: return err("Format waktu tidak valid; pakai YYYY-MM-DDTHH:mm")
-        val msg = addAlarm(a.str("judul").orEmpty(), t.atZone(WIB).toInstant().toEpochMilli())
-        return buildJsonObject { put("hasil", msg) }
+        val ms = t.atZone(WIB).toInstant().toEpochMilli()
+        if (ms <= System.currentTimeMillis()) return err("Waktunya sudah lewat")
+        val label = a.str("judul") ?: "Alarm"
+        val z = at(ms)
+        val title = "Pasang alarm ${dayName(z.toLocalDate())} ${dateLabel(z.toLocalDate())} ${z.format(hm)}"
+        onAction(PendingAction("alarm", title, label, buildJsonObject { put("judul", label); put("at", ms) }))
+        return pending(title)
     }
 
     private fun propose(a: JsonObject): JsonObject {
@@ -385,6 +573,14 @@ class AiTools(
         }.take(14)
         if (blocks.isEmpty()) return err("Format waktu tidak valid; pakai YYYY-MM-DDTHH:mm")
         onProposal(blocks)
+        onAction(PendingAction(
+            "blok", "Tambah ${blocks.size} blok belajar ke kalender",
+            blocks.joinToString("\n") { b ->
+                val s = at(b.start)
+                "${dayName(s.toLocalDate(), short = true)} ${s.format(hm)}–${at(b.end).format(hm)} ${b.title}"
+            },
+            buildJsonObject { put("blocks", ChatCodec.blocksJson(blocks)) },
+        ))
         return buildJsonObject {
             put("status", "ditampilkan ke pengguna untuk dikonfirmasi")
             put("jumlah", blocks.size)

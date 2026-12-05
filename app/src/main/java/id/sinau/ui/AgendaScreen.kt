@@ -1,8 +1,12 @@
 package id.sinau.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -50,7 +54,10 @@ fun entriesOn(date: LocalDate, d: AppData): List<AgendaEntry> {
     val classes = classesOn(date, d.slots, d.byId).map {
         AgendaEntry(
             it.start, it.end, Kind.Kuliah, Tone.Blue, it.course.nama,
-            listOfNotNull(it.slot.room, it.course.dosen).joinToString(" · "), it.course.id, null,
+            listOfNotNull(
+                it.change?.let { ch -> if (ch.kind == "tambah") "kuliah tambahan" else "jadwal diubah" },
+                it.slot.room, it.change?.note, it.course.dosen,
+            ).joinToString(" · "), it.course.id, null,
         )
     }
     val tasks = d.tasks.mapNotNull { t ->
@@ -90,6 +97,17 @@ fun AgendaScreen(vm: AppViewModel, nav: Nav) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { ScreenTitle("Agenda", "${dayName(selected)}, ${dateLabel(selected)}") }
+        // Perubahan jadwal 14 hari ke depan (dari pengumuman dosen / AI) + cara menambahkannya.
+        item {
+            val upcoming = d.changes.filter { ch ->
+                val a = runCatching { LocalDate.parse(ch.newDate ?: ch.date) }.getOrNull()
+                val b = runCatching { LocalDate.parse(ch.date) }.getOrNull()
+                listOfNotNull(a, b).any { !it.isBefore(today) && it.isBefore(today.plusDays(15)) }
+            }
+            ScheduleChangesCard(upcoming, d, onDelete = { vm.deleteChange(it) }) {
+                nav.ai("Ada perubahan jadwal kuliah. Aku tempel pengumumannya (atau kirim fotonya), tolong usulkan perubahan jadwal minggu itu.")
+            }
+        }
         item { Segmented(listOf(AgendaMode.Week to "Minggu", AgendaMode.Month to "Bulan"), mode) { mode = it } }
         item {
             when (mode) {
@@ -150,11 +168,15 @@ private fun WeekStrip(selected: LocalDate, today: LocalDate, d: AppData, onSelec
                     )
                     Spacer(Modifier.height(6.dp))
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape).background(if (sel) Tok.Ink else loadColor(loads[i])),
+                        Modifier.size(40.dp).clip(CircleShape).background(if (sel) Tok.Ink else loadColor(loads[i]))
+                            // Hari ini: cincin pink (tetap terlihat walau hari lain yang dipilih).
+                            .then(if (day == today && !sel) Modifier.border(2.5.dp, Tok.PinkInk, CircleShape) else Modifier),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text("${day.dayOfMonth}", style = MaterialTheme.typography.labelLarge, color = if (sel) Tok.OnInk else Tok.Ink)
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(if (day == today) Tok.PinkInk else Color.Transparent))
                 }
             }
         }
@@ -209,6 +231,44 @@ private fun AgendaRow(e: AgendaEntry, onClick: () -> Unit) {
             Text(e.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (e.subtitle.isNotBlank()) {
                 Text(e.subtitle, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ScheduleChangesCard(
+    list: List<id.sinau.data.ScheduleChange>,
+    d: AppData,
+    onDelete: (String) -> Unit,
+    onAi: () -> Unit,
+) {
+    FlatCard(color = if (list.isEmpty()) Tok.Surface else Tok.BlueSoft) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Perubahan jadwal", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (list.isEmpty()) "Dosen pindah/libur? Tempel pengumumannya ke AI." else "${list.size} perubahan berlaku",
+                    style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
+                )
+            }
+            PillButton("Ubah lewat AI", onClick = onAi, icon = Icons.Rounded.AutoAwesome, container = Tok.Pink, content = Tok.Ink)
+        }
+        list.forEach { ch ->
+            Spacer(Modifier.height(8.dp))
+            val name = d.byId[ch.courseId]?.nama ?: "Matkul"
+            val day = { s: String -> runCatching { LocalDate.parse(s) }.getOrNull()?.let { "${dayName(it, short = true)} ${dateLabel(it)}" } ?: s }
+            val text = when (ch.kind) {
+                "batal" -> "$name ditiadakan · ${day(ch.date)}"
+                "tambah" -> "$name tambahan · ${day(ch.date)} ${ch.newStart.orEmpty()}"
+                else -> "$name: ${day(ch.date)} → ${day(ch.newDate ?: ch.date)} ${ch.newStart.orEmpty()}"
+            } + (ch.room?.let { " · $it" } ?: "")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Box(Modifier.size(32.dp).clip(CircleShape).clickable { onDelete(ch.id) }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Close, "Hapus perubahan", tint = Tok.Ink3, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }

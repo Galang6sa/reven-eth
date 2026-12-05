@@ -207,7 +207,11 @@ fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
         val nx = s.next
         if (cur == null && nx != null) item { Appear(3) { NextClassCard(nx, now) { nav.course(nx.course.id) } } }
         item { Appear(4) { StatsRow(s, onAtt = { nav.kehadiran() }) { onTab(Tab.Tugas) } } }
-        item { Appear(5) { WeekLoadCard(s) { onTab(Tab.Agenda) } } }
+        item {
+            val todos = remember(d, now) { todoItems(d, now) }
+            Appear(5) { TodoCard(vm, nav, todos, max = 3) { onTab(Tab.Tugas) } }
+        }
+        item { Appear(6) { WeekLoadCard(s) { onTab(Tab.Agenda) } } }
         item {
             SectionTitle(
                 "Belum dikumpulkan", s.pending.size.takeIf { it > 0 }?.toString(),
@@ -308,7 +312,7 @@ private fun PresensiCard(vm: AppViewModel, cls: ClassItem, s: PresensiStatus?, n
                     Text(cls.course.nama, style = MaterialTheme.typography.headlineSmall)
                     Text(time, style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2)
                 }
-                Blek(Pose.Normal, 64.dp)
+                Blek(Pose.Normal, 88.dp)
             }
             Spacer(Modifier.height(16.dp))
             PresensiButton(vm, cls.course, s.key)
@@ -324,7 +328,7 @@ private fun PresensiCard(vm: AppViewModel, cls: ClassItem, s: PresensiStatus?, n
             ConfettiBox(play) {
                 FlatCard(color = Tok.Green) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Blek(Pose.Hadir, 60.dp)
+                        Blek(Pose.Hadir, 84.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text("Presensi tercatat", style = MaterialTheme.typography.titleMedium)
@@ -360,18 +364,18 @@ private fun DeadlineCountdownCard(t: Task, d: AppData, deadline: Long, onClick: 
     val left = deadline - rememberTicker(1_000L)
     val urgent = left < DAY
     FlatCard(color = if (urgent) Tok.Pink else Tok.PinkSoft, onClick = onClick, padding = PaddingValues(20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Tag("Deadline terdekat", Tok.Ink, Tok.OnInk)
+        Spacer(Modifier.height(10.dp))
+        Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(d.byId[t.courseId]?.nama.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
-                Tag("Deadline terdekat", Tok.Ink, Tok.OnInk)
-                Spacer(Modifier.height(10.dp))
-                Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(d.byId[t.courseId]?.nama.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(countdownClock(left), style = MaterialTheme.typography.displayLarge)
+                Text("sampai ${whenText(at(deadline), at(System.currentTimeMillis()))}", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
             }
-            Blek(if (urgent) Pose.Panik else Pose.Normal, 56.dp)
+            Blek(if (urgent) Pose.Panik else Pose.Normal, 104.dp)
         }
-        Spacer(Modifier.height(12.dp))
-        Text(countdownClock(left), style = MaterialTheme.typography.displayLarge)
-        Text("sampai ${whenText(at(deadline), at(System.currentTimeMillis()))}", style = MaterialTheme.typography.labelMedium, color = Tok.Ink2)
     }
 }
 
@@ -492,7 +496,7 @@ private fun WeekLoadCard(s: HomeState, onClick: () -> Unit) {
 private fun MissedCard(list: List<Session>, d: AppData, onOpen: (Int) -> Unit) {
     FlatCard(color = Tok.Pink, padding = PaddingValues(vertical = 6.dp)) {
         Row(Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Blek(Pose.Panik, 44.dp)
+            Blek(Pose.Panik, 68.dp)
             Spacer(Modifier.width(10.dp))
             Text("Cek lagi sesi ini, ya.", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
         }

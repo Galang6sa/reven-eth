@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,7 +77,10 @@ fun FlatCard(
     var m = modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }.clip(CardShape).background(color)
     if (border) m = m.border(1.dp, Tok.Line, CardShape)
     if (onClick != null) m = m.clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
-    CompositionLocalProvider(LocalCardColor provides color) {
+    CompositionLocalProvider(
+        LocalCardColor provides color,
+        LocalContentColor provides if (color == Tok.Anchor) Tok.OnAnchor else Tok.Ink,
+    ) {
         Column(m.padding(padding), content = content)
     }
 }
@@ -306,7 +310,7 @@ fun EmptyNote(text: String) {
 fun CelebrateCard(text: String) {
     FlatCard(color = Tok.Green) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Blek(Pose.Senang, 52.dp)
+            Blek(Pose.Senang, 76.dp)
             Spacer(Modifier.width(12.dp))
             Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Icon(Icons.Rounded.CheckCircle, null, tint = Tok.Ink, modifier = Modifier.size(22.dp))

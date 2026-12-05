@@ -126,7 +126,7 @@ private fun NextClassMini(next: ClassItem?, now: ZonedDateTime) {
     if (next == null) {
         FlatCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Blek(Pose.Tidur, 52.dp)
+                Blek(Pose.Tidur, 76.dp)
                 Spacer(Modifier.width(12.dp))
                 Text(
                     "Belum ada jadwal kuliah untuk matkul ini minggu ini.",
@@ -152,7 +152,7 @@ private fun NextClassMini(next: ClassItem?, now: ZonedDateTime) {
                     style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
                 )
             }
-            Blek(if (live) Pose.Baca else Pose.Normal, 64.dp)
+            Blek(if (live) Pose.Baca else Pose.Normal, 92.dp)
         }
     }
 }
