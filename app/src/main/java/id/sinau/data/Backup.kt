@@ -23,6 +23,8 @@ object Backup {
 
     suspend fun export(notes: List<Note>, chat: ChatDao): String {
         val threads = chat.threadList()
+        // Ambil dulu di luar lambda JSON: lambda buildJsonObject bukan coroutine, tidak boleh memanggil fungsi suspend.
+        val messages = threads.associate { it.id to chat.messages(it.id) }
         val root = buildJsonObject {
             put("app", "Sinau")
             put("versi", VERSION)
@@ -40,7 +42,7 @@ object Backup {
             }
             putJsonArray("chat") {
                 threads.forEach { t ->
-                    val msgs = chat.messages(t.id)
+                    val msgs = messages[t.id].orEmpty()
                     addJsonObject {
                         put("title", t.title)
                         put("createdAt", t.createdAt)
