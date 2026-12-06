@@ -131,7 +131,8 @@ Pemakaian hari ini (jumlah permintaan dan token) tampil di bawah pengaturan ters
 
 ## Persetujuan HP lain (opsional)
 
-Bila diaktifkan, HP baru harus diizinkan pemilik sebelum bisa memakai Sinau. Fitur ini **mati** selama
+Bila diaktifkan, HP baru harus diizinkan pemilik sebelum bisa memakai Sinau, dan tiap HP bisa diberi masa
+langganan. Fitur ini **mati** selama
 `sinau-online.properties` masih kosong.
 
 1. Buat proyek gratis di [supabase.com](https://supabase.com).
@@ -148,9 +149,19 @@ Bila diaktifkan, HP baru harus diizinkan pemilik sebelum bisa memakai Sinau. Fit
    Commit, lalu tunggu GitHub Actions membangun APK baru.
 5. Pasang APK baru, ketuk **Aku pemilik app ini**, lalu masukkan sandi pemilik. HP-mu langsung disetujui.
 
-Setelah itu, kelola izin dari **Pengaturan → Akses & versi → Kelola izin HP** (setujui, tolak, cabut, hapus).
-Pemilik mendapat notifikasi saat ada permintaan baru. HP yang sudah disetujui tetap bisa dipakai tanpa internet
-sampai 14 hari sejak cek izin terakhir.
+Setelah itu, kelola izin dari **Pengaturan → Akses & versi → Kelola izin HP** (setujui, perpanjang, tolak, cabut, hapus).
+Pemilik mendapat notifikasi saat ada permintaan baru dan saat masa langganan sebuah HP habis hari itu.
+HP yang sudah disetujui tetap bisa dipakai tanpa internet sampai 14 hari sejak cek izin terakhir.
+
+**Masa langganan** (v1.5): saat menyetujui atau memperpanjang, pilih *2 minggu*, *1 bulan*, *Pilih tanggal…*, atau
+*Tanpa batas*. Masa berakhir pukul 23.59 WIB; setelah itu app di HP tersebut terkunci (juga saat offline) sampai
+diperpanjang, dan terbuka sendiri begitu diperpanjang. Perpanjang menambah dari akhir masa yang masih berjalan.
+Pengguna melihat sisa masanya di Pengaturan dan mendapat pengingat di Beranda 3 hari sebelum habis.
+
+**Sudah memasang Supabase sebelum v1.5?** Jalankan sekali
+[`supabase/sinau-online-v1.5.sql`](supabase/sinau-online-v1.5.sql) di SQL Editor. File ini tidak mengubah sandi
+pemilik maupun daftar HP; HP yang sudah disetujui menjadi *tanpa batas* sampai kamu atur masanya.
+Jangan jalankan ulang `sinau-online.sql` karena baris terakhirnya menimpa sandi pemilik.
 
 **Mengganti sandi pemilik**: jalankan di SQL Editor, lalu di HP pemilik pilih *Keluar dari mode pemilik*
 dan masuk lagi dengan sandi baru.
@@ -216,7 +227,7 @@ Repo ini tidak dikembangkan dengan Android Studio lokal. Semua perubahan datang 
 4. Gradle 8.11.1 membangun APK debug, lalu APK diterbitkan ke **Releases** dengan tag `build-N`.
 
 Aturan penting:
-- Terapkan update **berurutan** (misalnya v1.3, lalu v1.4, lalu v1.4.1) dan tunggu build sebelumnya selesai.
+- Terapkan update **berurutan** (misalnya v1.4, lalu v1.4.1, lalu v1.5) dan tunggu build sebelumnya selesai.
 - File di `.github/` tidak pernah diubah lewat `update.md`.
 - Isi file di dalam `update.md` tidak boleh punya baris yang diawali tiga backtick. Untuk blok kode di dokumen
   seperti README ini, pakai `~~~`.
@@ -242,7 +253,7 @@ app/src/main/java/id/sinau/
 ├── system/   Alarm dan bunyinya, pengingat harian, widget, sinkron kalender, rutinitas,
 │             rekam kuliah, cadangan mingguan, persetujuan online, cek update
 └── ui/       Semua layar Jetpack Compose, tema, Blek (maskot), penampil dokumen, markdown
-supabase/     SQL untuk persetujuan HP lain
+supabase/     SQL untuk persetujuan dan masa langganan HP lain
 ~~~
 
 Teknologi: Kotlin, Jetpack Compose (Material 3), Room, OkHttp, kotlinx.serialization, WorkManager,
@@ -281,8 +292,9 @@ Pengecekan memakai API GitHub tanpa login, jadi tidak berjalan bila repo private
 
 | Versi | Isi utama |
 |---|---|
+| **1.5** | Masa langganan per HP (2 minggu, 1 bulan, tanggal, tanpa batas), kunci otomatis saat habis, pengingat 3 hari sebelumnya |
 | **1.4.1** | Perbaikan AI Gemini 3 (thought_signature hilang saat streaming) |
-| **1.4** | Persetujuan HP lain (Supabase, gratis), pemberitahuan versi baru dari GitHub Releases |
+| **1.4** | Persetujuan HP lain (Supabase), pemberitahuan versi baru dari GitHub Releases |
 | **1.3** | AI v2: streaming, format rapi, aksi per jawaban, bacakan, chat per matkul, memori, riwayat aksi + Batalkan, cek sebelum mengusulkan, cari di isi materi, kutipan halaman, model cadangan, hemat kuota, tanya cepat |
 | **1.2** | Penampil dokumen baru (zoom, layar penuh, PPT/DOC), stabilo dan catatan halaman, tanya dari halaman, lampiran dokumen di chat, catatan kaya, glosarium, mode persiapan UTS/UAS, rekam kuliah |
 | **1.1** | Bagikan dari WA, kuliah berlangsung, saran jam tidur, checklist berangkat, libur nasional, info dosen, ekspor jadwal, widget to-do, cadangan mingguan, ikon alternatif, ketuk Blek, tur perkenalan |

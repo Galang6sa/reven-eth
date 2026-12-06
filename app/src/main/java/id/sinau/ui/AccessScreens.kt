@@ -63,6 +63,22 @@ private fun Box1(
 
 private fun codeOf(id: String) = id.replace("-", "").take(8).uppercase().let { "${it.take(4)}-${it.drop(4)}" }
 
+private val dMMMy = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", idLocale)
+private const val DAY_MS = 24L * 60 * 60_000
+
+/** "20 Des 2026" (masa langganan selalu berakhir 23.59 WIB). */
+private fun untilLabel(ms: Long): String = at(ms).format(dMMMy)
+
+/** "habis hari ini" / "habis besok" / "habis dalam 5 hari" / "sudah habis". */
+private fun endsIn(ms: Long, nowMs: Long): String {
+    if (ms <= nowMs) return "sudah habis"
+    return when (val days = java.time.temporal.ChronoUnit.DAYS.between(at(nowMs).toLocalDate(), at(ms).toLocalDate())) {
+        0L -> "habis hari ini"
+        1L -> "habis besok"
+        else -> "habis dalam $days hari"
+    }
+}
+
 // =====================================================================
 // Gerbang izin (HP yang belum disetujui pemilik)
 // =====================================================================
@@ -75,13 +91,14 @@ fun GateScreen(g: Online.Gate.Locked) {
     var busy by remember { mutableStateOf(false) }
     var owner by remember { mutableStateOf(false) }
     val code = remember { codeOf(Online.deviceId(ctx)) }
+    val until by Online.until.collectAsStateWithLifecycle()
 
-    // Sambil menunggu, cek berkala; layar terbuka sendiri begitu disetujui.
+    // Sambil menunggu, cek berkala; layar terbuka sendiri begitu disetujui / diperpanjang.
     LaunchedEffect(g.status) {
-        if (g.status == "menunggu" || g.status == "kedaluwarsa") {
+        if (g.status == "menunggu" || g.status == "kedaluwarsa" || g.status == "habis") {
             while (true) {
                 Online.refresh(ctx)
-                delay(20_000)
+                delay(if (g.status == "habis") 60_000 else 20_000)
             }
         }
     }
@@ -94,6 +111,12 @@ fun GateScreen(g: Online.Gate.Locked) {
         )
         "ditolak" -> Triple(Pose.Panik, "Permintaan ditolak", "Pemilik belum mengizinkan HP ini. Hubungi pemilik kalau ini keliru.")
         "dicabut" -> Triple(Pose.Panik, "Akses HP ini dicabut", "Pemilik mencabut izin HP ini. Hubungi pemilik kalau ini keliru.")
+        "habis" -> Triple(
+            Pose.Mikir, "Masa langganan habis",
+            "Masa langganan HP ini berakhir" + (until?.let { " ${untilLabel(it)}" } ?: "") +
+                ". Perpanjang ke pemilik dan sebutkan Kode HP di bawah. Data kamu tetap aman di HP ini; " +
+                "halaman ini terbuka sendiri setelah diperpanjang.",
+        )
         "kedaluwarsa" -> Triple(
             Pose.Mikir, "Perlu cek izin lagi",
             "Sudah lebih dari 14 hari HP ini tidak mengecek izin. Sambungkan internet, lalu cek lagi.",
@@ -214,6 +237,8 @@ fun OwnerScreen(vm: AppViewModel, nav: Nav) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Pair<DeviceRow, String>?>(null) }
+    /** HP yang sedang dipilihkan paketnya; true = perpanjang (lanjut dari masa yang berjalan). */
+    var planFor by remember { mutableStateOf<Pair<DeviceRow, Boolean>?>(null) }
     var leave by remember { mutableStateOf(false) }
     val me = remember { Online.deviceId(ctx) }
 
@@ -242,7 +267,29 @@ fun OwnerScreen(vm: AppViewModel, nav: Nav) {
             load()
         }
     }
+    fun plan(d: DeviceRow, days: Int?, date: java.time.LocalDate?) {
+        scope.launch {
+            runCatching { Online.setPlan(ctx, d.id, days, date?.toString()) }
+                .onSuccess {
+                    vm.message.value = "${d.name.ifBlank { d.model }}: " + when {
+                        days != null -> "+$days hari."
+                        date != null -> "berlaku sampai ${dateLabel(date)} ${date.year}."
+                        else -> "tanpa batas."
+                    }
+                }
+                .onFailure { vm.message.value = it.message }
+            load()
+        }
+    }
     LaunchedEffect(Unit) { load() }
+    val nowMs = remember(now) { Online.nowMs(ctx) }
+
+    planFor?.let { (d, renew) ->
+        PlanDialog(d, renew, nowMs, onDismiss = { planFor = null }) { days, date ->
+            planFor = null
+            plan(d, days, date)
+        }
+    }
 
     confirm?.let { (d, status) ->
         AlertDialog(
@@ -295,7 +342,10 @@ fun OwnerScreen(vm: AppViewModel, nav: Nav) {
 
     val all = list.orEmpty()
     val pending = all.filter { it.status == "menunggu" }
-    val approved = all.filter { it.status == "disetujui" }
+    val approvedAll = all.filter { it.status == "disetujui" }
+    val ended = approvedAll.filter { d -> isoMs(d.until)?.let { it <= nowMs } == true }
+    // Yang paling dekat habis di atas; tanpa batas di bawah.
+    val approved = (approvedAll - ended.toSet()).sortedBy { isoMs(it.until) ?: Long.MAX_VALUE }
     val blocked = all.filter { it.status == "ditolak" || it.status == "dicabut" }
 
     LazyColumn(
@@ -310,7 +360,7 @@ fun OwnerScreen(vm: AppViewModel, nav: Nav) {
                 CircleIconButton(Icons.Rounded.Refresh, "Muat ulang", { load() })
             }
         }
-        item { ScreenTitle("Pemilik", "Izin HP lain memakai Sinau · gratis") }
+        item { ScreenTitle("Pemilik", "Izin & masa langganan HP lain") }
         error?.let { e -> item { MascotNote(e, Pose.Panik, Tok.PinkSoft) } }
         if (list == null && busy) item { Text("Memuat…", style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2) }
         if (list != null && all.isEmpty()) item { MascotNote("Belum ada HP yang meminta izin.", Pose.Tidur) }
@@ -318,25 +368,37 @@ fun OwnerScreen(vm: AppViewModel, nav: Nav) {
         if (pending.isNotEmpty()) {
             item { SectionTitle("Menunggu", pending.size.toString()) }
             items(pending, key = { it.id }) { d ->
-                DeviceCard(d, me, now) {
-                    PillButton("Setujui", onClick = { act(d, "disetujui") })
+                DeviceCard(d, me, now, nowMs) {
+                    PillButton("Setujui", onClick = { planFor = d to false })
                     PillButton("Tolak", container = Tok.Card, content = Tok.Ink, onClick = { confirm = d to "ditolak" })
+                }
+            }
+        }
+        if (ended.isNotEmpty()) {
+            item { SectionTitle("Masa habis", ended.size.toString()) }
+            items(ended, key = { it.id }) { d ->
+                DeviceCard(d, me, now, nowMs) {
+                    PillButton("Perpanjang", onClick = { planFor = d to true })
+                    PillButton("Cabut izin", container = Tok.Card, content = Tok.Ink, onClick = { confirm = d to "dicabut" })
                 }
             }
         }
         if (approved.isNotEmpty()) {
             item { SectionTitle("Disetujui", approved.size.toString()) }
             items(approved, key = { it.id }) { d ->
-                DeviceCard(d, me, now) {
-                    if (d.id != me) PillButton("Cabut izin", container = Tok.Card, content = Tok.Ink, onClick = { confirm = d to "dicabut" })
+                DeviceCard(d, me, now, nowMs) {
+                    if (d.id != me) {
+                        PillButton("Perpanjang", onClick = { planFor = d to true })
+                        PillButton("Cabut izin", container = Tok.Card, content = Tok.Ink, onClick = { confirm = d to "dicabut" })
+                    }
                 }
             }
         }
         if (blocked.isNotEmpty()) {
             item { SectionTitle("Ditolak & dicabut", blocked.size.toString()) }
             items(blocked, key = { it.id }) { d ->
-                DeviceCard(d, me, now) {
-                    PillButton("Izinkan", onClick = { act(d, "disetujui") })
+                DeviceCard(d, me, now, nowMs) {
+                    PillButton("Izinkan", onClick = { planFor = d to false })
                     PillButton("Hapus", container = Tok.Card, content = Tok.Ink, onClick = { confirm = d to "hapus" })
                 }
             }
@@ -344,7 +406,9 @@ fun OwnerScreen(vm: AppViewModel, nav: Nav) {
         item {
             Spacer(Modifier.height(8.dp))
             Text(
-                "HP yang sudah disetujui tetap bisa dipakai tanpa internet sampai 14 hari sejak cek izin terakhir.",
+                "Masa langganan berakhir pukul 23.59 WIB pada tanggalnya, lalu app di HP itu terkunci sampai diperpanjang. " +
+                    "Perpanjang menambah dari akhir masa yang masih berjalan. Tanpa internet, HP yang disetujui tetap terbuka " +
+                    "sampai 14 hari sejak cek izin terakhir (tetap terkunci begitu masanya habis).",
                 style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
             )
         }
@@ -353,7 +417,7 @@ fun OwnerScreen(vm: AppViewModel, nav: Nav) {
 }
 
 @Composable
-private fun DeviceCard(d: DeviceRow, me: String, now: ZonedDateTime, actions: @Composable RowScope.() -> Unit) {
+private fun DeviceCard(d: DeviceRow, me: String, now: ZonedDateTime, nowMs: Long, actions: @Composable RowScope.() -> Unit) {
     FlatCard(padding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(d.name.ifBlank { "Tanpa nama" }, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -371,8 +435,107 @@ private fun DeviceCard(d: DeviceRow, me: String, now: ZonedDateTime, actions: @C
             ).joinToString(" · "),
             style = MaterialTheme.typography.labelMedium, color = Tok.Ink3,
         )
+        if (d.status == "disetujui" && d.id != me) {
+            val end = isoMs(d.until)
+            val soon = end != null && end - nowMs < 3 * DAY_MS
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when {
+                    end == null -> "Tanpa batas"
+                    end <= nowMs -> "Masa habis ${untilLabel(end)}"
+                    else -> "Berlaku sampai ${untilLabel(end)} · ${endsIn(end, nowMs)}"
+                },
+                style = MaterialTheme.typography.labelLarge, color = if (soon) Tok.PinkInk else Tok.Ink,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions)
+    }
+}
+
+/** Pilih paket saat menyetujui / memperpanjang: 2 minggu, 1 bulan, tanggal tertentu, atau tanpa batas. */
+@Composable
+private fun PlanDialog(
+    d: DeviceRow,
+    renew: Boolean,
+    nowMs: Long,
+    onDismiss: () -> Unit,
+    onPick: (days: Int?, date: java.time.LocalDate?) -> Unit,
+) {
+    val ctx = LocalContext.current
+    // Perpanjang melanjutkan masa yang masih berjalan; selain itu mulai hari ini.
+    val cur = isoMs(d.until)?.takeIf { renew && d.status == "disetujui" && it > nowMs }
+    val baseDay = at(cur ?: nowMs).toLocalDate()
+    fun preview(days: Long) = baseDay.plusDays(days).let { "${dateLabel(it)} ${it.year}" }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Tok.Paper,
+        title = {
+            Text(
+                (if (renew) "Perpanjang " else "Setujui ") + d.name.ifBlank { d.model },
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (cur != null) "Masa sekarang sampai ${untilLabel(cur)}. Pilih tambahan:" else "Pilih masa langganan:",
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                )
+                PlanRow("2 minggu", "sampai ${preview(14)}") { onPick(14, null) }
+                PlanRow("1 bulan", "sampai ${preview(30)}") { onPick(30, null) }
+                PlanRow("Pilih tanggal…", "berlaku sampai akhir tanggal yang dipilih") {
+                    val start = baseDay.plusDays(1)
+                    android.app.DatePickerDialog(
+                        ctx, { _, y, m, dd -> onPick(null, java.time.LocalDate.of(y, m + 1, dd)) },
+                        start.year, start.monthValue - 1, start.dayOfMonth,
+                    ).apply { datePicker.minDate = nowMs }.show()
+                }
+                PlanRow("Tanpa batas", "untuk HP sendiri atau teman dekat") { onPick(null, null) }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal", color = Tok.Ink2) } },
+    )
+}
+
+@Composable
+private fun PlanRow(title: String, sub: String, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Tok.Surface).clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(sub, style = MaterialTheme.typography.bodySmall, color = Tok.Ink2)
+    }
+}
+
+// =====================================================================
+// Masa langganan di HP pengguna
+// =====================================================================
+
+/** True bila masa langganan HP ini habis dalam 3 hari (kartu pengingat di Beranda). */
+fun subscriptionEndingSoon(ctx: android.content.Context, until: Long?): Boolean =
+    until != null && Online.enabled && !Online.isOwner(ctx) && until - Online.nowMs(ctx) < 3 * DAY_MS
+
+/** Kartu pengingat di Beranda: masa langganan hampir habis. */
+@Composable
+fun SubscriptionBanner(until: Long) {
+    val ctx = LocalContext.current
+    val nowMs = Online.nowMs(ctx)
+    FlatCard(color = Tok.PinkSoft) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Langganan ${endsIn(until, nowMs)}", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Berlaku sampai ${untilLabel(until)} pukul 23.59. Perpanjang ke pemilik dengan menyebut Kode HP " +
+                        "${codeOf(Online.deviceId(ctx))} supaya Sinau tidak terkunci.",
+                    style = MaterialTheme.typography.bodyMedium, color = Tok.Ink2,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Blek(Pose.Mikir, 64.dp)
+        }
     }
 }
 
@@ -416,15 +579,21 @@ fun AccessCard(vm: AppViewModel, nav: Nav) {
     var isOwner by remember { mutableStateOf(Online.isOwner(ctx)) }
     var checking by remember { mutableStateOf(false) }
     val latest by Updates.latest.collectAsStateWithLifecycle()
+    val until by Online.until.collectAsStateWithLifecycle()
     if (login) OwnerLoginDialog(onDismiss = { login = false }, onDone = {
         login = false
         isOwner = true
     })
     FlatCard {
         Text("Akses & versi", style = MaterialTheme.typography.titleMedium)
+        val u = until
         Text(
             if (Online.enabled) {
-                "Kode HP ini ${codeOf(Online.deviceId(ctx))} · " + if (isOwner) "pemilik" else "disetujui pemilik"
+                "Kode HP ini ${codeOf(Online.deviceId(ctx))} · " + when {
+                    isOwner -> "pemilik"
+                    u != null -> "langganan sampai ${untilLabel(u)} (${endsIn(u, Online.nowMs(ctx))})"
+                    else -> "disetujui pemilik"
+                }
             } else {
                 "Persetujuan HP lain belum aktif. Isi sinau-online.properties di GitHub (lihat supabase/sinau-online.sql) untuk mengaktifkan."
             },

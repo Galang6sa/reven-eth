@@ -171,6 +171,8 @@ fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
 
     val latestRel by Updates.latest.collectAsStateWithLifecycle()
     val skippedRel by Updates.skipped.collectAsStateWithLifecycle()
+    val subUntil by id.sinau.system.Online.until.collectAsStateWithLifecycle()
+    val homeCtx = LocalContext.current
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
@@ -184,6 +186,7 @@ fun HomeScreen(vm: AppViewModel, nav: Nav, onTab: (Tab) -> Unit) {
             )
         }
         if (Updates.available(latestRel, skippedRel) != null) item { UpdateBanner() }
+        subUntil?.let { u -> if (subscriptionEndingSoon(homeCtx, u)) item { SubscriptionBanner(u) } }
         // Pintu ke pencarian global.
         item {
             Row(

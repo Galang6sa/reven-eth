@@ -40,13 +40,16 @@ data class DeviceRow(
     val note: String,
     val created: String,
     val lastSeen: String?,
+    /** Akhir masa langganan (ISO), null = tanpa batas. */
+    val until: String? = null,
 )
 
 /** Galat dari server izin: [network] = tidak terhubung (bukan ditolak). */
 class OnlineError(message: String, val network: Boolean = false) : Exception(message)
 
 /**
- * Persetujuan HP lain lewat Supabase. HP baru mengirim permintaan (nama + model), pemilik menyetujui dari menu Pemilik.
+ * Persetujuan HP lain lewat Supabase. HP baru mengirim permintaan (nama + model), pemilik menyetujui dari menu Pemilik
+ * sekaligus mengatur masa langganannya; setelah masa habis app terkunci ("habis") sampai diperpanjang.
  * Tanpa konfigurasi (sinau-online.properties kosong) semua fitur ini mati dan app terbuka seperti biasa.
  */
 object Online {
@@ -69,6 +72,10 @@ object Online {
 
     private val _gate = MutableStateFlow<Gate>(Gate.Open)
     val gate: StateFlow<Gate> = _gate
+
+    private val _until = MutableStateFlow<Long?>(null)
+    /** Akhir masa langganan HP ini (epoch ms), null = tanpa batas / belum diatur pemilik. */
+    val until: StateFlow<Long?> = _until
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -97,7 +104,10 @@ object Online {
 
     // ---------- gerbang ----------
 
-    /** Hitung gerbang dari status terakhir yang tersimpan (tanpa internet). Dipanggil saat app mulai. */
+    /** Jam menurut server (jam HP + selisih yang dicatat saat cek izin terakhir), supaya jam HP yang meleset tidak mengubah masa. */
+    fun nowMs(ctx: Context): Long = System.currentTimeMillis() + prefs(ctx).getLong("selisih", 0L)
+
+    /** Hitung gerbang dari status terakhir yang tersimpan (tanpa internet). Dipanggil saat app mulai dan saat app dibuka lagi. */
     fun init(ctx: Context) {
         if (!enabled) {
             _gate.value = Gate.Open
@@ -106,20 +116,36 @@ object Online {
         val p = prefs(ctx)
         val status = p.getString("status", null)
         val lastOk = p.getLong("ok", 0L)
+        val until = p.getLong("sampai", 0L).takeIf { it > 0 }
+        _until.value = until
         _gate.value = when {
             isOwner(ctx) -> Gate.Open
+            status == "disetujui" && until != null && nowMs(ctx) >= until -> Gate.Locked("habis")
             status == "disetujui" && System.currentTimeMillis() - lastOk < GRACE_MS -> Gate.Open
             status == "disetujui" -> Gate.Locked("kedaluwarsa")
             else -> Gate.Locked(status ?: "baru", p.getString("catatan", "").orEmpty())
         }
     }
 
-    private fun store(ctx: Context, status: String, note: String) {
-        prefs(ctx).edit().putString("status", status).putString("catatan", note)
-            .apply { if (status == "disetujui") putLong("ok", System.currentTimeMillis()) }
-            .apply()
-        _gate.value = if (status == "disetujui" || isOwner(ctx)) Gate.Open else Gate.Locked(status, note)
+    private fun store(ctx: Context, status: String, note: String, until: Long? = null, serverNow: Long? = null) {
+        val e = prefs(ctx).edit().putString("status", status).putString("catatan", note)
+            .putLong("cek", System.currentTimeMillis())
+        if (status == "disetujui") e.putLong("ok", System.currentTimeMillis())
+        if (until != null) e.putLong("sampai", until) else e.remove("sampai")
+        if (serverNow != null) e.putLong("selisih", serverNow - System.currentTimeMillis())
+        e.apply()
+        init(ctx)
     }
+
+    /** Lapor ke server bila cek terakhir sudah lebih dari [maxAgeMs] lalu (dipanggil saat app dibuka lagi). */
+    suspend fun refreshIfStale(ctx: Context, maxAgeMs: Long = 3 * 60 * 60_000L) {
+        if (!enabled) return
+        init(ctx)
+        if (System.currentTimeMillis() - prefs(ctx).getLong("cek", 0L) >= maxAgeMs) refresh(ctx)
+    }
+
+    private fun isoMs(s: String?): Long? =
+        s?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
 
     /**
      * Kirim permintaan / lapor status ke server. [name] kosong = pakai nama yang tersimpan.
@@ -139,9 +165,9 @@ object Online {
                 put("p_model", deviceModel())
                 put("p_versi", "${appVersion(ctx)} b${BuildConfig.BUILD_NUMBER}")
             }) as? JsonObject ?: throw OnlineError("Jawaban server tidak dikenal")
-            val status = (r["status"] as? JsonPrimitive)?.contentOrNull ?: "menunggu"
-            val note = (r["catatan"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            store(ctx, status, note)
+            fun s(k: String) = (r[k] as? JsonPrimitive)?.contentOrNull
+            val status = s("status") ?: "menunggu"
+            store(ctx, status, s("catatan").orEmpty(), isoMs(s("sampai")), isoMs(s("sekarang")))
             status
         }.onFailure { e ->
             val cur = _gate.value
@@ -196,14 +222,28 @@ object Online {
             fun s(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
             DeviceRow(
                 s("id") ?: return@mapNotNull null, s("nama").orEmpty(), s("model").orEmpty(), s("versi").orEmpty(),
-                s("status") ?: "menunggu", s("catatan").orEmpty(), s("dibuat").orEmpty(), s("terakhir"),
+                s("status") ?: "menunggu", s("catatan").orEmpty(), s("dibuat").orEmpty(), s("terakhir"), s("sampai"),
             )
         }
     }
 
-    /** status: disetujui | ditolak | dicabut | menunggu | hapus */
+    /** status: disetujui | ditolak | dicabut | menunggu | hapus (masa langganan tidak berubah; pakai [setPlan]). */
     suspend fun setStatus(ctx: Context, id: String, status: String, note: String? = null) {
         val ok = rpc("sinau_atur", ownerBody(ctx, id, status, note))
+        if ((ok as? JsonPrimitive)?.booleanOrNull != true) throw OnlineError("Perangkat tidak ditemukan")
+    }
+
+    /**
+     * Setujui HP sekaligus atur masa langganannya. [days] > 0 menambah dari akhir masa yang masih berjalan;
+     * [date] (yyyy-MM-dd) = berlaku sampai akhir tanggal itu; keduanya kosong = tanpa batas. Masa berakhir 23.59 WIB.
+     */
+    suspend fun setPlan(ctx: Context, id: String, days: Int?, date: String?) {
+        val ok = rpc("sinau_masa", buildJsonObject {
+            put("p_sandi", ownerPass(ctx) ?: throw OnlineError("Belum masuk sebagai pemilik"))
+            put("p_id", id)
+            if (days != null && days > 0) put("p_hari", days) else put("p_hari", JsonNull)
+            if (date != null) put("p_tanggal", date) else put("p_tanggal", JsonNull)
+        })
         if ((ok as? JsonPrimitive)?.booleanOrNull != true) throw OnlineError("Perangkat tidak ditemukan")
     }
 
@@ -227,6 +267,7 @@ object Online {
                     throw OnlineError(
                         when {
                             msg != null -> msg
+                            r.code == 404 && fn == "sinau_masa" -> "Fitur masa langganan belum dipasang (jalankan supabase/sinau-online-v1.5.sql)."
                             r.code == 404 -> "Fungsi izin belum dipasang di Supabase (jalankan supabase/sinau-online.sql)."
                             r.code == 401 -> "Key Supabase ditolak."
                             else -> "Server izin error ${r.code}"
@@ -267,11 +308,29 @@ class OwnerWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         val p = ctx.getSharedPreferences("sinau_online", Context.MODE_PRIVATE)
         val seen = p.getStringSet("dilihat", emptySet()).orEmpty()
         val fresh = pending.filter { it.id !in seen }
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel("pemilik_v1") == null) {
+            nm.createNotificationChannel(NotificationChannel("pemilik_v1", "Permintaan izin HP", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        // Masa langganan yang habis dalam 24 jam (sekali per HP per tanggal habis).
+        val now = Online.nowMs(ctx)
+        val warned = p.getStringSet("diingatkan", emptySet()).orEmpty()
+        val ending = list.filter { d ->
+            val end = d.until?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+            d.status == "disetujui" && end != null && end - now in 0..24 * 60 * 60_000L && "${d.id}|${d.until}" !in warned
+        }
+        if (ending.isNotEmpty()) {
+            val n = NotificationCompat.Builder(ctx, "pemilik_v1")
+                .setSmallIcon(R.drawable.ic_stat_blek)
+                .setContentTitle(if (ending.size == 1) "1 langganan habis hari ini" else "${ending.size} langganan habis hari ini")
+                .setContentText(ending.joinToString(", ") { it.name.ifBlank { it.model } })
+                .setAutoCancel(true)
+                .setContentIntent(Launch.pending(ctx, "pemilik", 884_003))
+                .build()
+            runCatching { nm.notify(884_004, n) }
+            p.edit().putStringSet("diingatkan", (warned + ending.map { "${it.id}|${it.until}" }).toList().takeLast(200).toSet()).apply()
+        }
         if (fresh.isNotEmpty()) {
-            val nm = ctx.getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel("pemilik_v1") == null) {
-                nm.createNotificationChannel(NotificationChannel("pemilik_v1", "Permintaan izin HP", NotificationManager.IMPORTANCE_DEFAULT))
-            }
             val n = NotificationCompat.Builder(ctx, "pemilik_v1")
                 .setSmallIcon(R.drawable.ic_stat_blek)
                 .setContentTitle(if (fresh.size == 1) "1 HP minta izin memakai Sinau" else "${fresh.size} HP minta izin memakai Sinau")

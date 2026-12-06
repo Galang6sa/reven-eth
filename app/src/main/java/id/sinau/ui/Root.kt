@@ -29,6 +29,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import id.sinau.container
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 
 sealed interface Route {
@@ -99,7 +100,29 @@ fun SinauRoot() {
     val ctx = LocalContext.current
     // Gerbang izin pemilik (hanya bila persetujuan online diaktifkan di sinau-online.properties).
     val gate by id.sinau.system.Online.gate.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { if (id.sinau.system.Online.enabled) id.sinau.system.Online.refresh(ctx) }
+    val onlineScope = rememberCoroutineScope()
+    var firstCheck by remember { mutableStateOf(true) }
+    // Cek izin saat app dibuka, lalu tiap kali app dibuka lagi bila cek terakhir lebih dari 3 jam lalu.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        if (id.sinau.system.Online.enabled) {
+            val force = firstCheck
+            firstCheck = false
+            onlineScope.launch {
+                if (force) id.sinau.system.Online.refresh(ctx) else id.sinau.system.Online.refreshIfStale(ctx)
+            }
+        }
+        onPauseOrDispose { }
+    }
+    // Kunci tepat saat masa langganan habis walau app sedang terbuka.
+    val until by id.sinau.system.Online.until.collectAsStateWithLifecycle()
+    LaunchedEffect(until) {
+        val u = until
+        if (u != null) {
+            val wait = u - id.sinau.system.Online.nowMs(ctx)
+            if (wait > 0) delay(wait + 1_000)
+            id.sinau.system.Online.init(ctx)
+        }
+    }
     val g = gate
     if (g is id.sinau.system.Online.Gate.Locked) {
         GateScreen(g)
